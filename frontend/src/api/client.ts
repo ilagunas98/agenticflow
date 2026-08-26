@@ -1,0 +1,269 @@
+const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4100';
+const AUTH_TOKEN = import.meta.env.VITE_API_AUTH_TOKEN as string | undefined;
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE_URL}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(AUTH_TOKEN ? { Authorization: `Bearer ${AUTH_TOKEN}` } : {}),
+      ...init?.headers,
+    },
+  });
+  if (!res.ok) {
+    throw new Error(`${init?.method ?? 'GET'} ${path} failed: ${res.status} ${await res.text()}`);
+  }
+  const contentType = res.headers.get('content-type') ?? '';
+  if (contentType.includes('application/json')) return res.json() as Promise<T>;
+  return res.text() as unknown as Promise<T>;
+}
+
+export function sseUrl(path: string): string {
+  const url = new URL(`${BASE_URL}${path}`);
+  if (AUTH_TOKEN) url.searchParams.set('token', AUTH_TOKEN);
+  return url.toString();
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  techStack?: string;
+  createdAt: string;
+  currentLoop: number;
+  currentStage: string;
+}
+
+/** A project plus its live pipeline status, as served by `GET /api/projects`. */
+export interface ProjectSummary extends Project {
+  currentStatus: StageStatus | null;
+  currentLoopId: string | null;
+  awaitingReview: boolean;
+  isRunning: boolean;
+  hasFailed: boolean;
+  /** Free to take a new feature request right now. */
+  canStartLoop: boolean;
+  blockedReason?: string;
+}
+
+export const STAGES = [
+  'IDEATION',
+  'PLANNING',
+  'PLAN_REVIEW',
+  'AGENT_DESIGN',
+  'AGENT_DESIGN_REVIEW',
+  'IMPLEMENTATION',
+  'IMPLEMENTATION_REVIEW',
+  'BUGFIX',
+] as const;
+export type Stage = (typeof STAGES)[number];
+
+export type StageStatus =
+  | 'pending'
+  | 'running'
+  | 'awaiting_review'
+  | 'approved'
+  | 'edited'
+  | 'rejected'
+  | 'failed'
+  | 'failed_interrupted'
+  | 'completed';
+
+export interface PipelineState {
+  projectId: string;
+  currentLoopId: string;
+  currentStage: Stage;
+  currentStatus: StageStatus;
+  activeSdkSessionRef?: { loopId: string; stage: Stage };
+  updatedAt: string;
+}
+
+export interface HistoryEntry {
+  ts: string;
+  loopId: string;
+  fromStage: Stage | null;
+  toStage: Stage;
+  status: StageStatus;
+  actor: 'system' | 'human' | 'claude';
+  note?: string;
+}
+
+export interface ResumableInfo {
+  resumable: boolean;
+  sdkSessionId?: string;
+  reason?: string;
+}
+
+export interface SpendRecord {
+  costUsd: number;
+  runs: number;
+  updatedAt: string;
+}
+
+export interface StageBudget {
+  maxTurns: number;
+  maxBudgetUsd: number;
+}
+
+export interface StateAndHistory {
+  state: PipelineState | null;
+  history: HistoryEntry[];
+  resumable: ResumableInfo;
+  /** Keyed `"<loopId>:<STAGE>"`. */
+  spend: Record<string, SpendRecord>;
+  /** Server-wide: does a review decision chain straight into the next stage? */
+  autoAdvance: boolean;
+  stageBudgets?: Record<string, StageBudget>;
+}
+
+export type IdeationSource = 'human' | 'suggestion';
+export type IdeationStatus = 'pending' | 'consumed' | 'archived';
+
+export interface IdeationEntry {
+  id: string;
+  source: IdeationSource;
+  status: IdeationStatus;
+  createdAt: string;
+  title: string;
+  fileName: string;
+  body: string;
+  consumedAt?: string;
+  loopId?: string;
+  fromCommits?: string[];
+}
+
+export interface IdeationInbox {
+  entries: IdeationEntry[];
+  canStartLoop: boolean;
+  blockedReason?: string;
+}
+
+export interface ScanResult {
+  started: boolean;
+  reason?: string;
+  commits?: number;
+  headSha?: string;
+}
+
+export interface PlanArtifact {
+  frontmatter: { summary?: string; risks?: string[]; openQuestions?: string[] } & Record<string, unknown>;
+  markdown: string;
+}
+
+export interface AgentTeamMember {
+  name: string;
+  description: string;
+  systemPrompt: string;
+  tools?: string[];
+  model?: string;
+  maxTurns?: number;
+  permissionMode?: string;
+  rationale: string;
+}
+
+export interface AgentTeamArtifact {
+  orchestrationNotes: string;
+  agents: AgentTeamMember[];
+}
+
+export interface ImplementationCompletion {
+  summary: string;
+  knownIssues: string[];
+  filesTouched: string[];
+}
+
+export interface BugfixReportArtifact {
+  frontmatter: { learningsCount?: number } & Record<string, unknown>;
+  markdown: string;
+}
+
+export interface KnowledgeEntry {
+  id: string;
+  loopId: string;
+  category: string;
+  title: string;
+  body: string;
+  tags: string[];
+  createdAt: string;
+}
+
+export type ReviewStatus = 'approved' | 'edited' | 'rejected';
+
+export interface ReviewInput {
+  status: ReviewStatus;
+  editedContent?: string;
+  notes?: string;
+  rewindTo?: Stage;
+}
+
+export const api = {
+  health: () => request<{ status: string }>('/health'),
+
+  listProjects: () => request<ProjectSummary[]>('/api/projects'),
+  getProject: (id: string) => request<Project>(`/api/projects/${id}`),
+  createProject: (input: { name: string; description: string; techStack?: string }) =>
+    request<Project>('/api/projects', { method: 'POST', body: JSON.stringify(input) }),
+
+  getState: (id: string) => request<StateAndHistory>(`/api/projects/${id}/state`),
+  /** Either promote an existing ideation entry, or supply a fresh idea inline. */
+  startLoop: (id: string, input: { ideationEntryId: string } | { title: string; ideaMarkdown: string }) =>
+    request<PipelineState>(`/api/projects/${id}/loops`, { method: 'POST', body: JSON.stringify(input) }),
+  startStage: (id: string, opts: { resume?: boolean } = {}) =>
+    request<PipelineState>(`/api/projects/${id}/stage/start`, {
+      method: 'POST',
+      body: JSON.stringify({ resume: opts.resume ?? false }),
+    }),
+  completeStageStub: (id: string, summary: string) =>
+    request<PipelineState>(`/api/projects/${id}/stage/complete-stub`, {
+      method: 'POST',
+      body: JSON.stringify({ summary }),
+    }),
+  review: (id: string, input: ReviewInput) =>
+    request<PipelineState>(`/api/projects/${id}/stage/review`, { method: 'POST', body: JSON.stringify(input) }),
+
+  getPlan: (id: string, loopId: string) => request<PlanArtifact>(`/api/projects/${id}/loops/${loopId}/plan`),
+  getAgentTeam: (id: string, loopId: string) =>
+    request<AgentTeamArtifact>(`/api/projects/${id}/loops/${loopId}/agent-team`),
+  updateAgentTeamMember: (
+    id: string,
+    loopId: string,
+    name: string,
+    input: Omit<AgentTeamMember, 'name'>,
+  ) =>
+    request<AgentTeamMember>(`/api/projects/${id}/loops/${loopId}/agent-team/${name}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  getImplementationDiff: (id: string, loopId: string) =>
+    request<string>(`/api/projects/${id}/loops/${loopId}/implementation/diff`),
+  getImplementationCompletion: (id: string, loopId: string) =>
+    request<ImplementationCompletion>(`/api/projects/${id}/loops/${loopId}/implementation/completion`),
+  getBugfixReport: (id: string, loopId: string) =>
+    request<BugfixReportArtifact>(`/api/projects/${id}/loops/${loopId}/bugfix/report`),
+
+  getKnowledge: (id: string, filter?: { category?: string; tag?: string }) => {
+    const params = new URLSearchParams();
+    if (filter?.category) params.set('category', filter.category);
+    if (filter?.tag) params.set('tag', filter.tag);
+    const qs = params.toString();
+    return request<KnowledgeEntry[]>(`/api/projects/${id}/knowledge${qs ? `?${qs}` : ''}`);
+  },
+  getKnowledgeIndex: (id: string) => request<string>(`/api/projects/${id}/knowledge/index`),
+
+  getIdeation: (id: string) => request<IdeationInbox>(`/api/projects/${id}/ideation`),
+  createIdeationEntry: (id: string, input: { title: string; body: string }) =>
+    request<IdeationEntry>(`/api/projects/${id}/ideation`, { method: 'POST', body: JSON.stringify(input) }),
+  updateIdeationEntry: (
+    id: string,
+    entryId: string,
+    input: { title?: string; body?: string; status?: 'pending' | 'archived' },
+  ) =>
+    request<IdeationEntry>(`/api/projects/${id}/ideation/${entryId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  deleteIdeationEntry: (id: string, entryId: string) =>
+    request<void>(`/api/projects/${id}/ideation/${entryId}`, { method: 'DELETE' }),
+  scanRepo: (id: string) =>
+    request<ScanResult>(`/api/projects/${id}/ideation/scan`, { method: 'POST' }),
+};

@@ -1,0 +1,43 @@
+import { buildServer } from './api/server.js';
+import { config } from './config.js';
+import { configureAutoAdvance, registerStageHandler, recoverAll } from './orchestrator/orchestrator.js';
+import { AgentDesignStageHandler } from './orchestrator/stages/agentDesign.js';
+import { BugfixStageHandler } from './orchestrator/stages/bugfix.js';
+import { ImplementationStageHandler } from './orchestrator/stages/implementation.js';
+import { PlanningStageHandler } from './orchestrator/stages/planning.js';
+import { listProjects } from './projects/projectStore.js';
+import {
+  registerSuggestionGenerator,
+  SuggestionGenerator,
+} from './watcher/suggestionGenerator.js';
+import { logger } from './utils/logger.js';
+
+async function main(): Promise<void> {
+  registerStageHandler('PLANNING', new PlanningStageHandler());
+  registerStageHandler('AGENT_DESIGN', new AgentDesignStageHandler());
+  registerStageHandler('IMPLEMENTATION', new ImplementationStageHandler());
+  registerStageHandler('BUGFIX', new BugfixStageHandler());
+
+  // Registered only here, never in tests — so the suite can never spawn a real
+  // Claude subprocess for post-stage suggestion generation.
+  if (config.suggestionsEnabled) {
+    registerSuggestionGenerator(new SuggestionGenerator());
+  }
+
+  configureAutoAdvance({
+    enabled: config.autoAdvance,
+    maxConcurrent: config.maxConcurrentStageRuns,
+  });
+
+  const projects = await listProjects();
+  await recoverAll(projects.map((p) => p.id));
+
+  const app = await buildServer();
+  await app.listen({ port: config.port, host: '0.0.0.0' });
+  logger.info({ port: config.port, projects: projects.length }, 'server started');
+}
+
+main().catch((err) => {
+  logger.error(err, 'fatal startup error');
+  process.exit(1);
+});

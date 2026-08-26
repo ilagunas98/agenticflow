@@ -1,0 +1,162 @@
+import path from 'node:path';
+import { config } from '../config.js';
+import { loopDirName } from '../utils/ids.js';
+
+export function projectsRoot(): string {
+  return path.join(config.dataDir, 'projects');
+}
+
+export function projectDir(projectId: string): string {
+  return path.join(projectsRoot(), projectId);
+}
+
+export function projectJsonPath(projectId: string): string {
+  return path.join(projectDir(projectId), 'project.json');
+}
+
+export function pipelineDir(projectId: string): string {
+  return path.join(projectDir(projectId), 'pipeline');
+}
+
+export function stateJsonPath(projectId: string): string {
+  return path.join(pipelineDir(projectId), 'state.json');
+}
+
+export function historyJsonlPath(projectId: string): string {
+  return path.join(pipelineDir(projectId), 'history.jsonl');
+}
+
+/** Per-{loop, stage} accumulated Claude spend, used to enforce the per-stage budget caps. */
+export function spendJsonPath(projectId: string): string {
+  return path.join(pipelineDir(projectId), 'spend.json');
+}
+
+export function ideationDir(projectId: string): string {
+  return path.join(projectDir(projectId), 'ideation');
+}
+
+export function loopsDir(projectId: string): string {
+  return path.join(projectDir(projectId), 'loops');
+}
+
+export function loopDir(projectId: string, loopId: string): string {
+  return path.join(loopsDir(projectId), loopId);
+}
+
+export function loopIdeaPath(projectId: string, loopId: string): string {
+  return path.join(loopDir(projectId, loopId), 'idea.md');
+}
+
+/** Written by loopLifecycle.finalizeLoop when a loop closes out after BUGFIX. */
+export function loopSummaryPath(projectId: string, loopId: string): string {
+  return path.join(loopDir(projectId, loopId), 'loop.json');
+}
+
+export function planDir(projectId: string, loopId: string): string {
+  return path.join(loopDir(projectId, loopId), 'plan');
+}
+
+export function planMdPath(projectId: string, loopId: string): string {
+  return path.join(planDir(projectId, loopId), 'plan.md');
+}
+
+export function planSessionPath(projectId: string, loopId: string): string {
+  return path.join(planDir(projectId, loopId), 'session.json');
+}
+
+export function planReviewPath(projectId: string, loopId: string): string {
+  return path.join(planDir(projectId, loopId), 'review.json');
+}
+
+export function agentTeamDir(projectId: string, loopId: string): string {
+  return path.join(loopDir(projectId, loopId), 'agent-team');
+}
+
+export function agentTeamManifestPath(projectId: string, loopId: string): string {
+  return path.join(agentTeamDir(projectId, loopId), 'manifest.json');
+}
+
+export function agentTeamMdPath(projectId: string, loopId: string, agentName: string): string {
+  return path.join(agentTeamDir(projectId, loopId), `${agentName}.md`);
+}
+
+export function agentTeamReviewPath(projectId: string, loopId: string): string {
+  return path.join(agentTeamDir(projectId, loopId), 'review.json');
+}
+
+export function implementationDir(projectId: string, loopId: string): string {
+  return path.join(loopDir(projectId, loopId), 'implementation');
+}
+
+export function implementationChangesDiffPath(projectId: string, loopId: string): string {
+  return path.join(implementationDir(projectId, loopId), 'changes.diff');
+}
+
+export function implementationCompletionPath(projectId: string, loopId: string): string {
+  return path.join(implementationDir(projectId, loopId), 'completion.json');
+}
+
+export function implementationReviewPath(projectId: string, loopId: string): string {
+  return path.join(implementationDir(projectId, loopId), 'review.json');
+}
+
+/** App-owned metadata (not part of the plan's original doc list): the code/ HEAD sha
+ * captured right before the Implementation stage runs, so a rejection can hard-reset
+ * back to it without needing to reverse-engineer "the commit before this one". */
+export function implementationPreStageShaPath(projectId: string, loopId: string): string {
+  return path.join(implementationDir(projectId, loopId), 'pre-stage-sha.txt');
+}
+
+export function bugfixDir(projectId: string, loopId: string): string {
+  return path.join(loopDir(projectId, loopId), 'bugfix');
+}
+
+export function bugfixReportPath(projectId: string, loopId: string): string {
+  return path.join(bugfixDir(projectId, loopId), 'report.md');
+}
+
+export function bugfixLearningsJsonlPath(projectId: string, loopId: string): string {
+  return path.join(bugfixDir(projectId, loopId), 'learnings.jsonl');
+}
+
+export function knowledgeDir(projectId: string): string {
+  return path.join(projectDir(projectId), 'knowledge');
+}
+
+export function knowledgeJsonlPath(projectId: string): string {
+  return path.join(knowledgeDir(projectId), 'knowledge.jsonl');
+}
+
+export function knowledgeIndexPath(projectId: string): string {
+  return path.join(knowledgeDir(projectId), 'knowledge-index.md');
+}
+
+export function codeDir(projectId: string): string {
+  return path.join(projectDir(projectId), 'code');
+}
+
+export function liveAgentsDir(projectId: string): string {
+  return path.join(codeDir(projectId), '.claude', 'agents');
+}
+
+export function watcherDir(projectId: string): string {
+  return path.join(projectDir(projectId), 'watcher');
+}
+
+export function lastScannedCommitPath(projectId: string): string {
+  return path.join(watcherDir(projectId), 'last-scanned-commit.txt');
+}
+
+export function suggestionsRawJsonlPath(projectId: string): string {
+  return path.join(watcherDir(projectId), 'suggestions-raw.jsonl');
+}
+
+export function claudeSessionsDir(projectId: string): string {
+  return path.join(projectDir(projectId), 'claude-sessions');
+}
+
+export function sessionIndexPath(projectId: string): string {
+  return path.join(claudeSessionsDir(projectId), 'session-index.json');
+}
+
+export { loopDirName };

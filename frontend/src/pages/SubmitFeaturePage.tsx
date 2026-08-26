@@ -1,0 +1,243 @@
+import { useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, type ProjectSummary } from '../api/client';
+
+function statusLabel(p: ProjectSummary): { text: string; tone: 'ready' | 'busy' | 'attention' } {
+  if (p.hasFailed) return { text: 'Needs attention', tone: 'attention' };
+  if (p.awaitingReview) return { text: 'Waiting on your review', tone: 'attention' };
+  if (p.isRunning) return { text: `Building · ${p.currentStage.replace(/_/g, ' ').toLowerCase()}`, tone: 'busy' };
+  if (p.canStartLoop) return { text: p.currentLoop > 0 ? 'Idle — ready for work' : 'New — ready for work', tone: 'ready' };
+  return { text: `Mid-loop · ${p.currentStage.replace(/_/g, ' ').toLowerCase()}`, tone: 'busy' };
+}
+
+const TONE_STYLE: Record<'ready' | 'busy' | 'attention', React.CSSProperties> = {
+  ready: {
+    color: 'var(--status-success)',
+    background: 'var(--status-success-soft)',
+    borderColor: 'rgba(52,211,153,0.25)',
+  },
+  busy: {
+    color: 'var(--status-running)',
+    background: 'var(--status-running-soft)',
+    borderColor: 'var(--border-accent)',
+  },
+  attention: {
+    color: 'var(--status-review)',
+    background: 'var(--status-review-soft)',
+    borderColor: 'rgba(245,165,36,0.3)',
+  },
+};
+
+/** Preselect the only sensible choice rather than making them click it. */
+function defaultProjectId(projects: ProjectSummary[]): string {
+  const ready = projects.filter((p) => p.canStartLoop);
+  if (ready.length === 1) return ready[0]!.id;
+  if (projects.length === 1) return projects[0]!.id;
+  return '';
+}
+
+function ProjectOption({
+  project,
+  selected,
+  onSelect,
+}: {
+  project: ProjectSummary;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const status = statusLabel(project);
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      className="card card-tight"
+      style={{
+        textAlign: 'left',
+        width: '100%',
+        cursor: 'pointer',
+        borderColor: selected ? 'var(--accent)' : 'var(--border)',
+        boxShadow: selected ? 'var(--shadow-glow)' : 'none',
+        background: selected ? 'var(--bg-surface-hover)' : 'var(--bg-surface)',
+      }}
+    >
+      <div className="spread" style={{ alignItems: 'flex-start', gap: 'var(--space-3)' }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{project.name}</div>
+          <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2 }}>
+            {project.description}
+          </div>
+        </div>
+        <span className="badge" style={TONE_STYLE[status.tone]}>
+          {status.text}
+        </span>
+      </div>
+    </button>
+  );
+}
+
+/**
+ * "I have an idea — build it." One screen: pick a project, describe the feature,
+ * and either start the pipeline on it immediately or drop it in that project's
+ * ideation inbox for later. Exists because the per-project ideation inbox is the
+ * right home for an idea but the wrong front door for a passing thought.
+ */
+export function SubmitFeaturePage() {
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+
+  const projectsQuery = useQuery({
+    queryKey: ['projects'],
+    queryFn: api.listProjects,
+    refetchInterval: 5000,
+  });
+
+  const [pickedId, setPickedId] = useState(searchParams.get('project') ?? '');
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+
+  const projects = projectsQuery.data ?? [];
+  // Derived rather than an effect: the list refetches every 5s, so a
+  // setState-on-render-of-new-data effect would fight the user's own choice.
+  const projectId = pickedId || defaultProjectId(projects);
+  const selected = projects.find((p) => p.id === projectId);
+
+  const invalidate = (id: string) => {
+    void queryClient.invalidateQueries({ queryKey: ['projects'] });
+    void queryClient.invalidateQueries({ queryKey: ['ideation', id] });
+    void queryClient.invalidateQueries({ queryKey: ['state', id] });
+  };
+
+  const build = useMutation({
+    mutationFn: () => api.startLoop(projectId, { title, ideaMarkdown: body }),
+    onSuccess: () => {
+      invalidate(projectId);
+      navigate(`/projects/${projectId}`);
+    },
+  });
+
+  const queue = useMutation({
+    mutationFn: () => api.createIdeationEntry(projectId, { title, body }),
+    onSuccess: () => {
+      invalidate(projectId);
+      navigate(`/projects/${projectId}/ideation`);
+    },
+  });
+
+  const busy = build.isPending || queue.isPending;
+  const complete = Boolean(projectId && title.trim() && body.trim());
+  const error = build.error ?? queue.error;
+
+  return (
+    <div>
+      <Link to="/" className="back-link">
+        &larr; All projects
+      </Link>
+
+      <div className="page-header">
+        <div>
+          <h1>Submit a feature</h1>
+          <p style={{ marginTop: 4 }}>
+            Describe what you want built and send it down the pipeline — planning, agent design,
+            implementation and bug fix, with your review at each gate.
+          </p>
+        </div>
+      </div>
+
+      {projectsQuery.isLoading && <div className="skeleton loading-line" style={{ height: 80 }} />}
+      {projectsQuery.isError && <p className="callout-error">{(projectsQuery.error as Error).message}</p>}
+      {!projectsQuery.isLoading && projects.length === 0 && (
+        <p className="muted">
+          No projects yet — <Link to="/">create one first</Link>.
+        </p>
+      )}
+
+      {projects.length > 0 && (
+        <>
+          <div className="section">
+            <div className="section-title">1 · Which project?</div>
+            <div className="stack" style={{ gap: 'var(--space-2)' }}>
+              {projects.map((p) => (
+                <ProjectOption
+                  key={p.id}
+                  project={p}
+                  selected={p.id === projectId}
+                  onSelect={() => setPickedId(p.id)}
+                />
+              ))}
+            </div>
+          </div>
+
+          <div className="section">
+            <div className="section-title">2 · What should it do?</div>
+            <div className="card stack">
+              <label className="field">
+                <span className="field-label">Feature</span>
+                <input
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Export the todo list as CSV"
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Details (Markdown)</span>
+                <textarea
+                  rows={10}
+                  value={body}
+                  onChange={(e) => setBody(e.target.value)}
+                  placeholder={
+                    'What should it do, and what would "done" look like?\n\n' +
+                    'The Planning stage reads this and the existing code, then writes a plan you review — ' +
+                    'so aim for intent and constraints rather than implementation detail.'
+                  }
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="section">
+            <div className="section-title">3 · Send it</div>
+            <div className="card stack">
+              {selected && !selected.canStartLoop && (
+                // Backend would 409 a second concurrent loop, so don't offer it.
+                <p className="callout-info" style={{ margin: 0 }}>
+                  <strong>{selected.name}</strong> is mid-loop ({selected.currentStage.replace(/_/g, ' ').toLowerCase()}
+                  ), so it can&apos;t start another right now. You can still queue this for when it frees up.
+                </p>
+              )}
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!complete || busy || !selected?.canStartLoop}
+                  onClick={() => build.mutate()}
+                  title={
+                    selected?.canStartLoop
+                      ? 'Start the pipeline on this feature now'
+                      : 'This project already has a loop in flight'
+                  }
+                >
+                  {build.isPending ? 'Starting…' : 'Build it now →'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={!complete || busy}
+                  onClick={() => queue.mutate()}
+                >
+                  {queue.isPending ? 'Saving…' : 'Queue in inbox'}
+                </button>
+              </div>
+              <p className="field-hint" style={{ margin: 0 }}>
+                <strong>Build it now</strong> starts a loop immediately. <strong>Queue in inbox</strong> parks it in
+                the project&apos;s ideation inbox to promote whenever you like.
+              </p>
+              {error && <p className="callout-error">{(error as Error).message}</p>}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

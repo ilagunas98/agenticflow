@@ -1,0 +1,274 @@
+import { useState } from 'react';
+import { Link, Navigate, useParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, STAGES, type Stage } from '../api/client';
+import { MarkdownViewer } from '../components/MarkdownViewer';
+import { DiffViewer } from '../components/DiffViewer';
+import { AgentTeamEditor } from '../components/AgentTeamEditor';
+
+const REWIND_SOURCE: Partial<Record<Stage, Stage>> = {
+  PLAN_REVIEW: 'PLANNING',
+  AGENT_DESIGN_REVIEW: 'AGENT_DESIGN',
+  IMPLEMENTATION_REVIEW: 'IMPLEMENTATION',
+};
+
+/** The stage an approval advances into — what auto-advance will launch. */
+const APPROVES_INTO: Partial<Record<Stage, Stage>> = {
+  PLAN_REVIEW: 'AGENT_DESIGN',
+  AGENT_DESIGN_REVIEW: 'IMPLEMENTATION',
+  IMPLEMENTATION_REVIEW: 'BUGFIX',
+};
+
+function humanize(stage: Stage): string {
+  return stage
+    .toLowerCase()
+    .split('_')
+    .map((w) => w[0]!.toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+function rewindOptions(gate: Stage): Stage[] {
+  const source = REWIND_SOURCE[gate];
+  if (!source) return [];
+  const sourceIndex = STAGES.indexOf(source);
+  return STAGES.slice(0, sourceIndex).filter((s) => ['PLANNING', 'AGENT_DESIGN', 'IMPLEMENTATION', 'BUGFIX'].includes(s));
+}
+
+function ReviewActions({
+  projectId,
+  gate,
+  canEditContent,
+  editedContent,
+}: {
+  projectId: string;
+  gate: Stage;
+  canEditContent: boolean;
+  editedContent?: string;
+}) {
+  const queryClient = useQueryClient();
+  const [notes, setNotes] = useState('');
+  const [rewindTo, setRewindTo] = useState<Stage | ''>('');
+  const options = rewindOptions(gate);
+
+  // Already in cache from the page's own state query — this is a read, not a refetch.
+  const stateQuery = useQuery({ queryKey: ['state', projectId], queryFn: () => api.getState(projectId) });
+  const autoAdvance = stateQuery.data?.autoAdvance ?? false;
+  const approvesInto = APPROVES_INTO[gate];
+  const redoes = rewindTo || REWIND_SOURCE[gate];
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ['state', projectId] });
+    void queryClient.invalidateQueries({ queryKey: ['projects'] });
+  };
+
+  const approve = useMutation({
+    mutationFn: () =>
+      canEditContent && editedContent !== undefined
+        ? api.review(projectId, { status: 'edited', editedContent })
+        : api.review(projectId, { status: 'approved' }),
+    onSuccess: invalidate,
+  });
+
+  const reject = useMutation({
+    mutationFn: () =>
+      api.review(projectId, { status: 'rejected', notes: notes || undefined, rewindTo: rewindTo || undefined }),
+    onSuccess: invalidate,
+  });
+
+  return (
+    <div className="card" style={{ marginTop: 'var(--space-5)', borderColor: 'var(--border-accent)' }}>
+      <div className="section-title" style={{ marginBottom: 'var(--space-3)' }}>
+        Decision
+      </div>
+      {/* With auto-advance on, a decision here is also the "go" for the next
+          stage — say so before they click, not after it's already running. */}
+      {autoAdvance && (
+        <p className="callout-info" style={{ marginBottom: 'var(--space-3)' }}>
+          Auto-advance is on: approving starts <strong>{approvesInto ? humanize(approvesInto) : 'the next stage'}</strong>{' '}
+          immediately, and rejecting re-runs <strong>{redoes ? humanize(redoes) : 'this stage'}</strong> with your notes.
+        </p>
+      )}
+      <button type="button" className="btn btn-primary" onClick={() => approve.mutate()} disabled={approve.isPending || reject.isPending}>
+        {canEditContent && editedContent !== undefined ? 'Save edits & approve' : '✓ Approve'}
+      </button>
+
+      <div className="stack" style={{ marginTop: 'var(--space-4)' }}>
+        <label className="field">
+          <span className="field-label">Rejection notes (fed back to Claude if you reject)</span>
+          <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+        </label>
+        {options.length > 0 && (
+          <label className="field" style={{ maxWidth: 320 }}>
+            <span className="field-label">Rewind to (optional — default redoes just this stage)</span>
+            <select value={rewindTo} onChange={(e) => setRewindTo(e.target.value as Stage | '')}>
+              <option value="">(redo {REWIND_SOURCE[gate]} only)</option>
+              {options.map((s) => (
+                <option key={s} value={s}>
+                  Rewind to {s}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <button type="button" className="btn btn-danger" onClick={() => reject.mutate()} disabled={approve.isPending || reject.isPending} style={{ alignSelf: 'flex-start' }}>
+          ✕ Reject
+        </button>
+      </div>
+
+      {(approve.isError || reject.isError) && (
+        <p className="callout-error" style={{ marginTop: 'var(--space-3)' }}>
+          {((approve.error ?? reject.error) as Error).message}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function PlanReview({ projectId, loopId }: { projectId: string; loopId: string }) {
+  const planQuery = useQuery({ queryKey: ['plan', projectId, loopId], queryFn: () => api.getPlan(projectId, loopId) });
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+
+  if (planQuery.isLoading) return <p className="muted">Loading plan…</p>;
+  if (planQuery.isError || !planQuery.data) return <p className="callout-error">Could not load the plan.</p>;
+
+  const { frontmatter, markdown } = planQuery.data;
+
+  return (
+    <div>
+      <h2>Review the plan</h2>
+      {typeof frontmatter.summary === 'string' && (
+        <p style={{ fontStyle: 'italic', marginTop: 6 }}>{frontmatter.summary}</p>
+      )}
+      {Array.isArray(frontmatter.risks) && frontmatter.risks.length > 0 && (
+        <div className="section">
+          <div className="section-title">Risks</div>
+          <ul style={{ margin: 0, paddingLeft: '1.2em', color: 'var(--text-secondary)' }}>
+            {frontmatter.risks.map((r, i) => (
+              <li key={i}>{String(r)}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {Array.isArray(frontmatter.openQuestions) && frontmatter.openQuestions.length > 0 && (
+        <div className="section">
+          <div className="section-title">Open questions</div>
+          <ul style={{ margin: 0, paddingLeft: '1.2em', color: 'var(--text-secondary)' }}>
+            {frontmatter.openQuestions.map((q, i) => (
+              <li key={i}>{String(q)}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {!editing ? (
+        <>
+          <div className="card section">
+            <MarkdownViewer markdown={markdown} />
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              setDraft(markdown);
+              setEditing(true);
+            }}
+            style={{ marginTop: 'var(--space-3)' }}
+          >
+            Edit plan text
+          </button>
+        </>
+      ) : (
+        <div className="section">
+          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} />
+          <button type="button" className="btn btn-sm" onClick={() => setEditing(false)} style={{ marginTop: 'var(--space-3)' }}>
+            Done editing
+          </button>
+        </div>
+      )}
+
+      <ReviewActions projectId={projectId} gate="PLAN_REVIEW" canEditContent={editing} editedContent={editing ? draft : undefined} />
+    </div>
+  );
+}
+
+function AgentDesignReview({ projectId, loopId }: { projectId: string; loopId: string }) {
+  const teamQuery = useQuery({ queryKey: ['agent-team', projectId, loopId], queryFn: () => api.getAgentTeam(projectId, loopId) });
+
+  if (teamQuery.isLoading) return <p className="muted">Loading agent team…</p>;
+  if (teamQuery.isError || !teamQuery.data) return <p className="callout-error">Could not load the staged agent team.</p>;
+
+  return (
+    <div>
+      <h2>Review the agent team</h2>
+      <p className="callout-info section">
+        Each card below becomes a real Claude Code subagent definition at <code>code/.claude/agents/&lt;name&gt;.md</code> on
+        approval. Edit a card directly and save — approval promotes whatever is currently staged.
+      </p>
+      <div className="section">
+        <AgentTeamEditor team={teamQuery.data} projectId={projectId} loopId={loopId} editable />
+      </div>
+      <ReviewActions projectId={projectId} gate="AGENT_DESIGN_REVIEW" canEditContent={false} />
+    </div>
+  );
+}
+
+function ImplementationReview({ projectId, loopId }: { projectId: string; loopId: string }) {
+  const diffQuery = useQuery({ queryKey: ['diff', projectId, loopId], queryFn: () => api.getImplementationDiff(projectId, loopId) });
+  const completionQuery = useQuery({
+    queryKey: ['completion', projectId, loopId],
+    queryFn: () => api.getImplementationCompletion(projectId, loopId),
+  });
+
+  return (
+    <div>
+      <h2>Review the implementation</h2>
+      {completionQuery.data && (
+        <div className="card section">
+          <p>{completionQuery.data.summary}</p>
+          {completionQuery.data.knownIssues.length > 0 && (
+            <div style={{ marginTop: 'var(--space-3)' }}>
+              <div className="section-title">Known issues</div>
+              <ul style={{ margin: 0, paddingLeft: '1.2em', color: 'var(--text-secondary)' }}>
+                {completionQuery.data.knownIssues.map((k, i) => (
+                  <li key={i}>{k}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+      {diffQuery.isLoading && <p className="muted">Loading diff…</p>}
+      {diffQuery.data !== undefined && (
+        <div className="section">
+          <DiffViewer diff={diffQuery.data} />
+        </div>
+      )}
+      <ReviewActions projectId={projectId} gate="IMPLEMENTATION_REVIEW" canEditContent={false} />
+    </div>
+  );
+}
+
+export function ReviewPage() {
+  const { id } = useParams<{ id: string }>();
+  const projectId = id!;
+  const stateQuery = useQuery({ queryKey: ['state', projectId], queryFn: () => api.getState(projectId) });
+
+  if (stateQuery.isLoading) return <p className="muted">Loading…</p>;
+  const state = stateQuery.data?.state;
+
+  if (!state || state.currentStatus !== 'awaiting_review') {
+    return <Navigate to={`/projects/${projectId}`} replace />;
+  }
+
+  return (
+    <div>
+      <Link to={`/projects/${projectId}`} className="back-link">
+        &larr; Back to project
+      </Link>
+      {state.currentStage === 'PLAN_REVIEW' && <PlanReview projectId={projectId} loopId={state.currentLoopId} />}
+      {state.currentStage === 'AGENT_DESIGN_REVIEW' && <AgentDesignReview projectId={projectId} loopId={state.currentLoopId} />}
+      {state.currentStage === 'IMPLEMENTATION_REVIEW' && <ImplementationReview projectId={projectId} loopId={state.currentLoopId} />}
+    </div>
+  );
+}

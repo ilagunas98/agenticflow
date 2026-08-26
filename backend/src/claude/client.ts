@@ -1,0 +1,71 @@
+import { query as sdkQuery, type Options, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { logger } from '../utils/logger.js';
+
+export type QueryFn = (params: {
+  prompt: string;
+  options?: Options;
+}) => AsyncGenerator<SDKMessage, void>;
+
+export interface RunQueryParams {
+  prompt: string;
+  options?: Options;
+  onMessage?: (message: SDKMessage) => void;
+}
+
+export interface RunQueryResult {
+  sessionId: string;
+  costUsd: number;
+  numTurns: number;
+  resultText: string;
+  messages: SDKMessage[];
+}
+
+export class ClaudeQueryFailedError extends Error {
+  constructor(
+    public readonly subtype: string,
+    public readonly sessionId: string,
+    details: string[],
+  ) {
+    super(`Claude query ended in ${subtype}${details.length ? `: ${details.join('; ')}` : ''}`);
+    this.name = 'ClaudeQueryFailedError';
+  }
+}
+
+/**
+ * Thin wrapper around the Agent SDK's `query()`. Takes an injectable query
+ * function so tests can substitute a canned async generator of SDKMessages
+ * instead of spawning the real Claude Code subprocess.
+ */
+export class ClaudeClient {
+  constructor(private readonly queryFn: QueryFn = sdkQuery) {}
+
+  async run(params: RunQueryParams): Promise<RunQueryResult> {
+    const messages: SDKMessage[] = [];
+
+    for await (const message of this.queryFn({ prompt: params.prompt, options: params.options })) {
+      messages.push(message);
+      params.onMessage?.(message);
+
+      if (message.type === 'result') {
+        if (message.subtype === 'success') {
+          logger.info(
+            { sessionId: message.session_id, costUsd: message.total_cost_usd, turns: message.num_turns },
+            'claude query completed',
+          );
+          return {
+            sessionId: message.session_id,
+            costUsd: message.total_cost_usd,
+            numTurns: message.num_turns,
+            resultText: message.result,
+            messages,
+          };
+        }
+        throw new ClaudeQueryFailedError(message.subtype, message.session_id, message.errors ?? []);
+      }
+    }
+
+    throw new Error('Claude query stream ended without a result message');
+  }
+}
+
+export const claudeClient = new ClaudeClient();
