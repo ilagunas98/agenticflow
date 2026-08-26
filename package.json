@@ -13,6 +13,7 @@
     "build:frontend": "npm run build --workspace frontend",
     "test:backend": "npm run test --workspace backend",
     "typecheck:backend": "npm run typecheck --workspace backend",
-    "seed:toy": "npm run seed:toy --workspace backend"
+    "seed:toy": "npm run seed:toy --workspace backend",
+    "seed:self": "npm run seed:self --workspace backend"
   }
 }
