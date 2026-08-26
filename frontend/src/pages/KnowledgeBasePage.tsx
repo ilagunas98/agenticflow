@@ -27,20 +27,26 @@ export function KnowledgeBasePage() {
 
   return (
     <div>
-      <p>
-        <Link to={`/projects/${projectId}`}>&larr; Back to project</Link>
-      </p>
+      <Link to={`/projects/${projectId}`} className="back-link">
+        &larr; Back to project
+      </Link>
       <h1>Knowledge base</h1>
-      <p style={{ color: '#666' }}>Learnings accumulated across loops, fed into future Planning/Agent-Design/Implementation prompts.</p>
+      <p style={{ marginTop: 4 }}>Learnings accumulated across loops, fed into future Planning/Agent-Design/Implementation prompts.</p>
 
-      {entriesQuery.isLoading && <p>Loading…</p>}
-      {entriesQuery.data?.length === 0 && <p>No learnings recorded yet.</p>}
+      {entriesQuery.isLoading && (
+        <div className="stack section">
+          {[0, 1].map((i) => (
+            <div key={i} className="skeleton loading-line" style={{ height: 60, width: '100%' }} />
+          ))}
+        </div>
+      )}
+      {entriesQuery.data?.length === 0 && <p className="muted section">No learnings recorded yet.</p>}
 
       {(categories.length > 0 || tags.length > 0) && (
-        <div style={{ display: 'flex', gap: '1rem', margin: '1rem 0' }}>
+        <div className="row section">
           {categories.length > 0 && (
-            <label>
-              Category{' '}
+            <label className="field" style={{ minWidth: 160 }}>
+              <span className="field-label">Category</span>
               <select value={category} onChange={(e) => setCategory(e.target.value)}>
                 <option value="">All</option>
                 {categories.map((c) => (
@@ -52,8 +58,8 @@ export function KnowledgeBasePage() {
             </label>
           )}
           {tags.length > 0 && (
-            <label>
-              Tag{' '}
+            <label className="field" style={{ minWidth: 160 }}>
+              <span className="field-label">Tag</span>
               <select value={tag} onChange={(e) => setTag(e.target.value)}>
                 <option value="">All</option>
                 {tags.map((t) => (
@@ -67,19 +73,31 @@ export function KnowledgeBasePage() {
         </div>
       )}
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+      <div className="stack section">
         {filtered.map((entry) => (
-          <div key={entry.id} style={{ border: '1px solid #ddd', borderRadius: 8, padding: '0.8rem 1rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8em', color: '#888' }}>
-              <span>
+          <div key={entry.id} className="card card-tight">
+            <div className="spread">
+              <span className="muted mono" style={{ fontSize: '0.75rem' }}>
                 {entry.category} · {entry.loopId}
               </span>
-              <span>{new Date(entry.createdAt).toLocaleDateString()}</span>
+              <span className="muted" style={{ fontSize: '0.75rem' }}>
+                {new Date(entry.createdAt).toLocaleDateString()}
+              </span>
             </div>
-            <h4 style={{ margin: '0.2rem 0' }}>{entry.title}</h4>
+            <h4 style={{ margin: '0.35rem 0' }}>{entry.title}</h4>
             <p style={{ margin: 0 }}>{entry.body}</p>
             {entry.tags.length > 0 && (
-              <p style={{ margin: '0.4rem 0 0', fontSize: '0.8em', color: '#666' }}>{entry.tags.join(', ')}</p>
+              <div className="row" style={{ marginTop: 'var(--space-3)', gap: 6 }}>
+                {entry.tags.map((t) => (
+                  <span
+                    key={t}
+                    className="badge"
+                    style={{ color: 'var(--accent-cyan)', background: 'rgba(34,211,238,0.1)', borderColor: 'rgba(34,211,238,0.25)' }}
+                  >
+                    {t}
+                  </span>
+                ))}
+              </div>
             )}
           </div>
         ))}

@@ -55,22 +55,23 @@ function ReviewActions({
   });
 
   return (
-    <div style={{ border: '1px solid #ddd', borderRadius: 8, padding: '1rem', marginTop: '1.5rem' }}>
-      <div style={{ display: 'flex', gap: '0.6rem' }}>
-        <button type="button" onClick={() => approve.mutate()} disabled={approve.isPending || reject.isPending}>
-          {canEditContent && editedContent !== undefined ? 'Save edits & approve' : 'Approve'}
-        </button>
+    <div className="card" style={{ marginTop: 'var(--space-5)', borderColor: 'var(--border-accent)' }}>
+      <div className="section-title" style={{ marginBottom: 'var(--space-3)' }}>
+        Decision
       </div>
+      <button type="button" className="btn btn-primary" onClick={() => approve.mutate()} disabled={approve.isPending || reject.isPending}>
+        {canEditContent && editedContent !== undefined ? 'Save edits & approve' : '✓ Approve'}
+      </button>
 
-      <div style={{ marginTop: '0.9rem' }}>
-        <label>
-          Rejection notes (fed back to Claude if you reject)
-          <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} style={{ width: '100%' }} />
+      <div className="stack" style={{ marginTop: 'var(--space-4)' }}>
+        <label className="field">
+          <span className="field-label">Rejection notes (fed back to Claude if you reject)</span>
+          <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
         </label>
         {options.length > 0 && (
-          <label style={{ display: 'block', marginTop: '0.4rem' }}>
-            Rewind to (optional — default redoes just this stage)
-            <select value={rewindTo} onChange={(e) => setRewindTo(e.target.value as Stage | '')} style={{ display: 'block' }}>
+          <label className="field" style={{ maxWidth: 320 }}>
+            <span className="field-label">Rewind to (optional — default redoes just this stage)</span>
+            <select value={rewindTo} onChange={(e) => setRewindTo(e.target.value as Stage | '')}>
               <option value="">(redo {REWIND_SOURCE[gate]} only)</option>
               {options.map((s) => (
                 <option key={s} value={s}>
@@ -80,13 +81,15 @@ function ReviewActions({
             </select>
           </label>
         )}
-        <button type="button" onClick={() => reject.mutate()} disabled={approve.isPending || reject.isPending} style={{ marginTop: '0.5rem' }}>
-          Reject
+        <button type="button" className="btn btn-danger" onClick={() => reject.mutate()} disabled={approve.isPending || reject.isPending} style={{ alignSelf: 'flex-start' }}>
+          ✕ Reject
         </button>
       </div>
 
       {(approve.isError || reject.isError) && (
-        <p style={{ color: 'crimson' }}>{((approve.error ?? reject.error) as Error).message}</p>
+        <p className="callout-error" style={{ marginTop: 'var(--space-3)' }}>
+          {((approve.error ?? reject.error) as Error).message}
+        </p>
       )}
     </div>
   );
@@ -97,51 +100,62 @@ function PlanReview({ projectId, loopId }: { projectId: string; loopId: string }
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
 
-  if (planQuery.isLoading) return <p>Loading plan…</p>;
-  if (planQuery.isError || !planQuery.data) return <p style={{ color: 'crimson' }}>Could not load the plan.</p>;
+  if (planQuery.isLoading) return <p className="muted">Loading plan…</p>;
+  if (planQuery.isError || !planQuery.data) return <p className="callout-error">Could not load the plan.</p>;
 
   const { frontmatter, markdown } = planQuery.data;
 
   return (
     <div>
       <h2>Review the plan</h2>
-      {typeof frontmatter.summary === 'string' && <p style={{ fontStyle: 'italic' }}>{frontmatter.summary}</p>}
+      {typeof frontmatter.summary === 'string' && (
+        <p style={{ fontStyle: 'italic', marginTop: 6 }}>{frontmatter.summary}</p>
+      )}
       {Array.isArray(frontmatter.risks) && frontmatter.risks.length > 0 && (
-        <>
-          <strong>Risks:</strong>
-          <ul>{frontmatter.risks.map((r, i) => <li key={i}>{String(r)}</li>)}</ul>
-        </>
+        <div className="section">
+          <div className="section-title">Risks</div>
+          <ul style={{ margin: 0, paddingLeft: '1.2em', color: 'var(--text-secondary)' }}>
+            {frontmatter.risks.map((r, i) => (
+              <li key={i}>{String(r)}</li>
+            ))}
+          </ul>
+        </div>
       )}
       {Array.isArray(frontmatter.openQuestions) && frontmatter.openQuestions.length > 0 && (
-        <>
-          <strong>Open questions:</strong>
-          <ul>{frontmatter.openQuestions.map((q, i) => <li key={i}>{String(q)}</li>)}</ul>
-        </>
+        <div className="section">
+          <div className="section-title">Open questions</div>
+          <ul style={{ margin: 0, paddingLeft: '1.2em', color: 'var(--text-secondary)' }}>
+            {frontmatter.openQuestions.map((q, i) => (
+              <li key={i}>{String(q)}</li>
+            ))}
+          </ul>
+        </div>
       )}
 
       {!editing ? (
         <>
-          <div style={{ border: '1px solid #eee', borderRadius: 8, padding: '1rem' }}>
+          <div className="card section">
             <MarkdownViewer markdown={markdown} />
           </div>
           <button
             type="button"
+            className="btn btn-sm"
             onClick={() => {
               setDraft(markdown);
               setEditing(true);
             }}
-            style={{ marginTop: '0.5rem' }}
+            style={{ marginTop: 'var(--space-3)' }}
           >
             Edit plan text
           </button>
         </>
       ) : (
-        <>
-          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} style={{ width: '100%', fontFamily: 'monospace' }} />
-          <button type="button" onClick={() => setEditing(false)} style={{ marginTop: '0.5rem' }}>
+        <div className="section">
+          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={16} />
+          <button type="button" className="btn btn-sm" onClick={() => setEditing(false)} style={{ marginTop: 'var(--space-3)' }}>
             Done editing
           </button>
-        </>
+        </div>
       )}
 
       <ReviewActions projectId={projectId} gate="PLAN_REVIEW" canEditContent={editing} editedContent={editing ? draft : undefined} />
@@ -152,17 +166,19 @@ function PlanReview({ projectId, loopId }: { projectId: string; loopId: string }
 function AgentDesignReview({ projectId, loopId }: { projectId: string; loopId: string }) {
   const teamQuery = useQuery({ queryKey: ['agent-team', projectId, loopId], queryFn: () => api.getAgentTeam(projectId, loopId) });
 
-  if (teamQuery.isLoading) return <p>Loading agent team…</p>;
-  if (teamQuery.isError || !teamQuery.data) return <p style={{ color: 'crimson' }}>Could not load the staged agent team.</p>;
+  if (teamQuery.isLoading) return <p className="muted">Loading agent team…</p>;
+  if (teamQuery.isError || !teamQuery.data) return <p className="callout-error">Could not load the staged agent team.</p>;
 
   return (
     <div>
       <h2>Review the agent team</h2>
-      <p style={{ color: '#666' }}>
+      <p className="callout-info section">
         Each card below becomes a real Claude Code subagent definition at <code>code/.claude/agents/&lt;name&gt;.md</code> on
         approval. Edit a card directly and save — approval promotes whatever is currently staged.
       </p>
-      <AgentTeamEditor team={teamQuery.data} projectId={projectId} loopId={loopId} editable />
+      <div className="section">
+        <AgentTeamEditor team={teamQuery.data} projectId={projectId} loopId={loopId} editable />
+      </div>
       <ReviewActions projectId={projectId} gate="AGENT_DESIGN_REVIEW" canEditContent={false} />
     </div>
   );
@@ -179,18 +195,26 @@ function ImplementationReview({ projectId, loopId }: { projectId: string; loopId
     <div>
       <h2>Review the implementation</h2>
       {completionQuery.data && (
-        <div style={{ marginBottom: '1rem' }}>
+        <div className="card section">
           <p>{completionQuery.data.summary}</p>
           {completionQuery.data.knownIssues.length > 0 && (
-            <>
-              <strong>Known issues:</strong>
-              <ul>{completionQuery.data.knownIssues.map((k, i) => <li key={i}>{k}</li>)}</ul>
-            </>
+            <div style={{ marginTop: 'var(--space-3)' }}>
+              <div className="section-title">Known issues</div>
+              <ul style={{ margin: 0, paddingLeft: '1.2em', color: 'var(--text-secondary)' }}>
+                {completionQuery.data.knownIssues.map((k, i) => (
+                  <li key={i}>{k}</li>
+                ))}
+              </ul>
+            </div>
           )}
         </div>
       )}
-      {diffQuery.isLoading && <p>Loading diff…</p>}
-      {diffQuery.data !== undefined && <DiffViewer diff={diffQuery.data} />}
+      {diffQuery.isLoading && <p className="muted">Loading diff…</p>}
+      {diffQuery.data !== undefined && (
+        <div className="section">
+          <DiffViewer diff={diffQuery.data} />
+        </div>
+      )}
       <ReviewActions projectId={projectId} gate="IMPLEMENTATION_REVIEW" canEditContent={false} />
     </div>
   );
@@ -201,7 +225,7 @@ export function ReviewPage() {
   const projectId = id!;
   const stateQuery = useQuery({ queryKey: ['state', projectId], queryFn: () => api.getState(projectId) });
 
-  if (stateQuery.isLoading) return <p>Loading…</p>;
+  if (stateQuery.isLoading) return <p className="muted">Loading…</p>;
   const state = stateQuery.data?.state;
 
   if (!state || state.currentStatus !== 'awaiting_review') {
@@ -210,9 +234,9 @@ export function ReviewPage() {
 
   return (
     <div>
-      <p>
-        <Link to={`/projects/${projectId}`}>&larr; Back to project</Link>
-      </p>
+      <Link to={`/projects/${projectId}`} className="back-link">
+        &larr; Back to project
+      </Link>
       {state.currentStage === 'PLAN_REVIEW' && <PlanReview projectId={projectId} loopId={state.currentLoopId} />}
       {state.currentStage === 'AGENT_DESIGN_REVIEW' && <AgentDesignReview projectId={projectId} loopId={state.currentLoopId} />}
       {state.currentStage === 'IMPLEMENTATION_REVIEW' && <ImplementationReview projectId={projectId} loopId={state.currentLoopId} />}

@@ -10,6 +10,20 @@ import { LiveOutputStream } from '../components/LiveOutputStream';
 const CLAUDE_STAGES: Stage[] = ['PLANNING', 'AGENT_DESIGN', 'IMPLEMENTATION', 'BUGFIX'];
 const STARTABLE_STATUSES = new Set(['pending', 'rejected', 'failed_interrupted']);
 
+const REVIEW_LABELS: Partial<Record<Stage, string>> = {
+  PLAN_REVIEW: 'Review plan',
+  AGENT_DESIGN_REVIEW: 'Review agent team',
+  IMPLEMENTATION_REVIEW: 'Review implementation',
+};
+
+function titleCase(stage: string): string {
+  return stage
+    .toLowerCase()
+    .split('_')
+    .map((w) => w[0]!.toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
 function StartLoopForm({ projectId }: { projectId: string }) {
   const queryClient = useQueryClient();
   const [title, setTitle] = useState('');
@@ -31,25 +45,25 @@ function StartLoopForm({ projectId }: { projectId: string }) {
         e.preventDefault();
         startLoop.mutate();
       }}
-      style={{ border: '1px solid #ddd', borderRadius: 8, padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}
+      className="card stack"
     >
-      <h3 style={{ margin: 0 }}>Start a new loop</h3>
-      <p style={{ margin: 0, fontSize: '0.85em', color: '#666' }}>
+      <h3>Start a new loop</h3>
+      <p className="field-hint">
         A full ideation inbox (suggestions from the repo watcher, promotable entries) is a later build phase — for
-        now, describe today's idea directly.
+        now, describe today&apos;s idea directly.
       </p>
-      <label>
-        Title
-        <input required value={title} onChange={(e) => setTitle(e.target.value)} style={{ width: '100%' }} />
+      <label className="field">
+        <span className="field-label">Title</span>
+        <input required value={title} onChange={(e) => setTitle(e.target.value)} />
       </label>
-      <label>
-        Idea
-        <textarea required value={ideaMarkdown} onChange={(e) => setIdeaMarkdown(e.target.value)} rows={4} style={{ width: '100%' }} />
+      <label className="field">
+        <span className="field-label">Idea</span>
+        <textarea required value={ideaMarkdown} onChange={(e) => setIdeaMarkdown(e.target.value)} rows={4} />
       </label>
-      <button type="submit" disabled={startLoop.isPending} style={{ alignSelf: 'flex-start' }}>
+      <button type="submit" className="btn btn-primary" disabled={startLoop.isPending} style={{ alignSelf: 'flex-start' }}>
         {startLoop.isPending ? 'Starting…' : 'Start loop'}
       </button>
-      {startLoop.isError && <p style={{ color: 'crimson' }}>{(startLoop.error as Error).message}</p>}
+      {startLoop.isError && <p className="callout-error">{(startLoop.error as Error).message}</p>}
     </form>
   );
 }
@@ -72,8 +86,15 @@ export function ProjectDetailPage() {
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['state', projectId] }),
   });
 
-  if (projectQuery.isLoading || stateQuery.isLoading) return <p>Loading…</p>;
-  if (projectQuery.isError) return <p style={{ color: 'crimson' }}>{(projectQuery.error as Error).message}</p>;
+  if (projectQuery.isLoading || stateQuery.isLoading) {
+    return (
+      <div className="stack">
+        <div className="skeleton loading-line" style={{ width: '30%', height: '2rem' }} />
+        <div className="skeleton loading-line" style={{ width: '60%' }} />
+      </div>
+    );
+  }
+  if (projectQuery.isError) return <p className="callout-error">{(projectQuery.error as Error).message}</p>;
 
   const project = projectQuery.data!;
   const state = stateQuery.data?.state;
@@ -86,61 +107,87 @@ export function ProjectDetailPage() {
 
   return (
     <div>
-      <p>
-        <Link to="/">&larr; All projects</Link>
-      </p>
-      <h1>{project.name}</h1>
-      <p style={{ color: '#555' }}>{project.description}</p>
-      {project.techStack && <p style={{ fontSize: '0.85em', color: '#888' }}>Tech stack: {project.techStack}</p>}
+      <Link to="/" className="back-link">
+        &larr; All projects
+      </Link>
+
+      <div className="page-header">
+        <div>
+          <h1>{project.name}</h1>
+          <p style={{ marginTop: 4 }}>{project.description}</p>
+          {project.techStack && <p className="muted" style={{ marginTop: 2 }}>Tech stack: {project.techStack}</p>}
+        </div>
+        {state && (
+          <div style={{ textAlign: 'right' }}>
+            <div className="mono muted" style={{ marginBottom: 6 }}>
+              loop {state.currentLoopId}
+            </div>
+            <StatusBadge status={state.currentStatus} />
+          </div>
+        )}
+      </div>
 
       {state && (
-        <>
-          <div style={{ margin: '1rem 0' }}>
-            <StageTimeline currentStage={state.currentStage} currentStatus={state.currentStatus} />
-          </div>
-          <p>
-            Loop <strong>{state.currentLoopId}</strong> · <StatusBadge status={state.currentStatus} />
-          </p>
-        </>
+        <div className="card" style={{ marginBottom: 'var(--space-5)' }}>
+          <StageTimeline currentStage={state.currentStage} currentStatus={state.currentStatus} />
+        </div>
       )}
 
-      <div style={{ display: 'flex', gap: '0.6rem', margin: '1rem 0', flexWrap: 'wrap' }}>
+      <div className="row" style={{ marginBottom: 'var(--space-5)' }}>
         {canStartStage && (
-          <button type="button" onClick={() => startStage.mutate()} disabled={startStage.isPending}>
-            {startStage.isPending ? 'Starting…' : `Start ${state!.currentStage}`}
+          <button type="button" className="btn btn-primary" onClick={() => startStage.mutate()} disabled={startStage.isPending}>
+            {startStage.isPending ? 'Starting…' : `Start ${titleCase(state!.currentStage)}`}
           </button>
         )}
         {needsReview && (
-          <Link to={`/projects/${projectId}/review`}>
-            <button type="button">Review {state!.currentStage} →</button>
+          <Link to={`/projects/${projectId}/review`} className="btn btn-primary">
+            {REVIEW_LABELS[state!.currentStage] ?? 'Review'} →
           </Link>
         )}
+        <Link to={`/projects/${projectId}/knowledge`} className="btn btn-ghost">
+          Knowledge base
+        </Link>
       </div>
-      {startStage.isError && <p style={{ color: 'crimson' }}>{(startStage.error as Error).message}</p>}
+      {startStage.isError && <p className="callout-error">{(startStage.error as Error).message}</p>}
 
-      {needsNewLoop && <StartLoopForm projectId={projectId} />}
+      {needsNewLoop && (
+        <div className="section">
+          <StartLoopForm projectId={projectId} />
+        </div>
+      )}
 
-      <div style={{ marginTop: '1.5rem' }}>
+      <div className="section">
         <LiveOutputStream events={events} connected={connected} />
       </div>
 
-      <div style={{ marginTop: '1.5rem' }}>
-        <h3>Loop history</h3>
-        {history.length === 0 && <p style={{ color: '#888' }}>No history yet.</p>}
-        <ul style={{ listStyle: 'none', padding: 0, fontSize: '0.85em' }}>
+      <div className="section">
+        <div className="section-title">Loop history</div>
+        {history.length === 0 && <p className="muted">No history yet.</p>}
+        <div className="stack" style={{ gap: 0 }}>
           {[...history].reverse().map((h, i) => (
-            <li key={i} style={{ padding: '0.35rem 0', borderBottom: '1px solid #eee' }}>
-              <span style={{ color: '#888' }}>{new Date(h.ts).toLocaleString()}</span> — {h.loopId}:{' '}
-              {h.fromStage ?? '—'} → <strong>{h.toStage}</strong> (<StatusBadge status={h.status} />) by {h.actor}
-              {h.note && <div style={{ color: '#666' }}>{h.note}</div>}
-            </li>
+            <div
+              key={i}
+              style={{
+                padding: '0.6rem 0',
+                borderBottom: i < history.length - 1 ? '1px solid var(--border)' : 'none',
+                fontSize: '0.85rem',
+              }}
+            >
+              <div className="row" style={{ gap: 8 }}>
+                <span className="muted mono" style={{ fontSize: '0.75rem' }}>
+                  {new Date(h.ts).toLocaleString()}
+                </span>
+                <span className="subtle">
+                  {h.loopId}: {h.fromStage ?? '—'} → <strong style={{ color: 'var(--text-primary)' }}>{h.toStage}</strong>
+                </span>
+                <StatusBadge status={h.status} />
+                <span className="muted">by {h.actor}</span>
+              </div>
+              {h.note && <div className="muted" style={{ marginTop: 2 }}>{h.note}</div>}
+            </div>
           ))}
-        </ul>
+        </div>
       </div>
-
-      <p style={{ marginTop: '1.5rem' }}>
-        <Link to={`/projects/${projectId}/knowledge`}>Knowledge base →</Link>
-      </p>
     </div>
   );
 }

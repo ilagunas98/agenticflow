@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion, AnimatePresence } from 'framer-motion';
 import { api } from '../api/client';
 
 export function ProjectListPage() {
@@ -24,70 +25,87 @@ export function ProjectListPage() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <h1>Projects</h1>
-        <button type="button" onClick={() => setShowForm((v) => !v)}>
+      <div className="page-header">
+        <div>
+          <h1>Projects</h1>
+          <p style={{ marginTop: 4 }}>Ideation → planning → agent design → implementation → bug fix, on repeat.</p>
+        </div>
+        <button type="button" className={`btn ${showForm ? '' : 'btn-primary'}`} onClick={() => setShowForm((v) => !v)}>
           {showForm ? 'Cancel' : '+ New project'}
         </button>
       </div>
 
-      {showForm && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            createProject.mutate();
-          }}
-          style={{ border: '1px solid #ddd', borderRadius: 8, padding: '1rem', marginBottom: '1.5rem', display: 'flex', flexDirection: 'column', gap: '0.6rem', maxWidth: 480 }}
-        >
-          <label>
-            Name
-            <input required value={name} onChange={(e) => setName(e.target.value)} style={{ width: '100%' }} />
-          </label>
-          <label>
-            Description
-            <textarea required value={description} onChange={(e) => setDescription(e.target.value)} rows={2} style={{ width: '100%' }} />
-          </label>
-          <label>
-            Tech stack (optional)
-            <input value={techStack} onChange={(e) => setTechStack(e.target.value)} style={{ width: '100%' }} />
-          </label>
-          <button type="submit" disabled={createProject.isPending}>
-            {createProject.isPending ? 'Creating…' : 'Create project'}
-          </button>
-          {createProject.isError && <p style={{ color: 'crimson' }}>{(createProject.error as Error).message}</p>}
-        </form>
+      <AnimatePresence>
+        {showForm && (
+          <motion.form
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.2, ease: 'easeOut' }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              createProject.mutate();
+            }}
+            className="card stack"
+            style={{ maxWidth: 480, marginBottom: 'var(--space-5)', overflow: 'hidden' }}
+          >
+            <label className="field">
+              <span className="field-label">Name</span>
+              <input required value={name} onChange={(e) => setName(e.target.value)} />
+            </label>
+            <label className="field">
+              <span className="field-label">Description</span>
+              <textarea required value={description} onChange={(e) => setDescription(e.target.value)} rows={2} />
+            </label>
+            <label className="field">
+              <span className="field-label">Tech stack (optional)</span>
+              <input value={techStack} onChange={(e) => setTechStack(e.target.value)} />
+            </label>
+            <button type="submit" className="btn btn-primary" disabled={createProject.isPending} style={{ alignSelf: 'flex-start' }}>
+              {createProject.isPending ? 'Creating…' : 'Create project'}
+            </button>
+            {createProject.isError && <p className="callout-error">{(createProject.error as Error).message}</p>}
+          </motion.form>
+        )}
+      </AnimatePresence>
+
+      {projectsQuery.isLoading && (
+        <div className="grid-cards">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="card" style={{ height: 108 }}>
+              <div className="skeleton loading-line" style={{ width: '50%', height: '1.1rem' }} />
+              <div className="skeleton loading-line" style={{ width: '85%' }} />
+              <div className="skeleton loading-line" style={{ width: '30%' }} />
+            </div>
+          ))}
+        </div>
+      )}
+      {projectsQuery.isError && <p className="callout-error">{(projectsQuery.error as Error).message}</p>}
+      {projectsQuery.data?.length === 0 && !projectsQuery.isLoading && (
+        <p className="muted">No projects yet — create one to start a pipeline.</p>
       )}
 
-      {projectsQuery.isLoading && <p>Loading…</p>}
-      {projectsQuery.isError && <p style={{ color: 'crimson' }}>{(projectsQuery.error as Error).message}</p>}
-      {projectsQuery.data?.length === 0 && <p>No projects yet.</p>}
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-        {projectsQuery.data?.map((p) => (
-          <Link
+      <div className="grid-cards">
+        {projectsQuery.data?.map((p, i) => (
+          <motion.div
             key={p.id}
-            to={`/projects/${p.id}`}
-            style={{
-              border: '1px solid #ddd',
-              borderRadius: 8,
-              padding: '0.9rem 1.1rem',
-              textDecoration: 'none',
-              color: 'inherit',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-            }}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.25, delay: i * 0.04, ease: 'easeOut' }}
           >
-            <div>
-              <strong>{p.name}</strong>
-              <div style={{ fontSize: '0.85em', color: '#666' }}>{p.description}</div>
-            </div>
-            <div style={{ fontSize: '0.85em', color: '#444', textAlign: 'right' }}>
-              loop {p.currentLoop}
-              <br />
-              {p.currentStage}
-            </div>
-          </Link>
+            <Link to={`/projects/${p.id}`} className="card card-link" style={{ display: 'block', height: '100%' }}>
+              <div className="spread" style={{ alignItems: 'flex-start' }}>
+                <h3>{p.name}</h3>
+              </div>
+              <p style={{ marginTop: 6, fontSize: '0.85rem' }}>{p.description}</p>
+              <div className="row" style={{ marginTop: 'var(--space-4)', justifyContent: 'space-between' }}>
+                <span className="muted mono">loop {p.currentLoop}</span>
+                <span className="badge" style={{ color: 'var(--accent-cyan)', background: 'rgba(34,211,238,0.12)', borderColor: 'rgba(34,211,238,0.3)' }}>
+                  {p.currentStage.replace(/_/g, ' ')}
+                </span>
+              </div>
+            </Link>
+          </motion.div>
         ))}
       </div>
     </div>

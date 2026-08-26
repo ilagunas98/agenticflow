@@ -6,7 +6,7 @@
 // work for no benefit.
 export function DiffViewer({ diff }: { diff: string }) {
   if (!diff.trim()) {
-    return <p style={{ color: '#888' }}>No changes.</p>;
+    return <p className="muted">No changes.</p>;
   }
 
   const lines = diff.split('\n');
@@ -15,36 +15,36 @@ export function DiffViewer({ diff }: { diff: string }) {
     <pre
       style={{
         margin: 0,
-        padding: '0.75rem',
-        background: '#0d1117',
-        color: '#c9d1d9',
-        borderRadius: 6,
+        padding: 'var(--space-4)',
+        background: 'var(--bg-inset)',
+        border: '1px solid var(--border)',
+        color: 'var(--text-secondary)',
+        borderRadius: 'var(--radius-md)',
         overflowX: 'auto',
-        fontSize: '0.85em',
-        lineHeight: 1.5,
-        fontFamily:
-          'ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace',
+        fontSize: '0.82rem',
+        lineHeight: 1.6,
+        fontFamily: 'var(--font-mono)',
       }}
     >
       {lines.map((line, i) => {
-        let color = '#c9d1d9';
+        let color = 'var(--text-secondary)';
         let background: string | undefined;
         if (line.startsWith('+++') || line.startsWith('---')) {
-          color = '#8b949e';
+          color = 'var(--text-tertiary)';
         } else if (line.startsWith('+')) {
-          color = '#3fb950';
-          background = 'rgba(63, 185, 80, 0.1)';
+          color = 'var(--diff-add)';
+          background = 'var(--diff-add-bg)';
         } else if (line.startsWith('-')) {
-          color = '#f85149';
-          background = 'rgba(248, 81, 73, 0.1)';
+          color = 'var(--diff-del)';
+          background = 'var(--diff-del-bg)';
         } else if (line.startsWith('@@')) {
-          color = '#a5a5ff';
+          color = 'var(--diff-hunk)';
         } else if (line.startsWith('diff --git') || line.startsWith('index ')) {
-          color = '#e3b341';
+          color = 'var(--diff-meta)';
         }
         return (
-          <div key={i} style={{ color, background, whiteSpace: 'pre' }}>
-            {line.length ? line : ' '}
+          <div key={i} style={{ color, background, whiteSpace: 'pre', padding: '0 0.3em', margin: '0 -0.3em' }}>
+            {line.length ? line : ' '}
           </div>
         );
       })}

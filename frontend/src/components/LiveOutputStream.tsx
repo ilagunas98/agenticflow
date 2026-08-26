@@ -1,10 +1,11 @@
 import { useEffect, useRef } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import type { PipelineEvent } from '../api/useProjectEvents';
 
-function formatEvent(event: PipelineEvent): { icon: string; text: string } {
+function formatEvent(event: PipelineEvent): { icon: string; text: string; tone?: string } {
   switch (event.type) {
     case 'stage_started':
-      return { icon: '▶', text: `Started ${event.stage}` };
+      return { icon: '▶', text: `Started ${event.stage}`, tone: 'var(--accent-cyan)' };
     case 'text': {
       const text = (event.data as { text?: string } | undefined)?.text ?? '';
       return { icon: '\u{1F4AC}', text };
@@ -17,15 +18,15 @@ function formatEvent(event: PipelineEvent): { icon: string; text: string } {
     }
     case 'cost': {
       const data = event.data as { costUsd?: number; numTurns?: number } | undefined;
-      return { icon: '\u{1F4B0}', text: `$${data?.costUsd?.toFixed(4) ?? '?'} · ${data?.numTurns ?? '?'} turns` };
+      return { icon: '\u{1F4B0}', text: `$${data?.costUsd?.toFixed(4) ?? '?'} · ${data?.numTurns ?? '?'} turns`, tone: 'var(--text-tertiary)' };
     }
     case 'stage_completed':
-      return { icon: '✅', text: `Completed → ${event.stage}` };
+      return { icon: '✅', text: `Completed → ${event.stage}`, tone: 'var(--status-success)' };
     case 'review_required':
-      return { icon: '\u{1F440}', text: `Awaiting review: ${event.stage}` };
+      return { icon: '\u{1F440}', text: `Awaiting review: ${event.stage}`, tone: 'var(--status-review)' };
     case 'error': {
       const data = event.data as { reason?: string } | undefined;
-      return { icon: '❌', text: data?.reason ?? 'Error' };
+      return { icon: '❌', text: data?.reason ?? 'Error', tone: 'var(--status-danger)' };
     }
     default:
       return { icon: '•', text: JSON.stringify(event.data ?? {}) };
@@ -40,35 +41,47 @@ export function LiveOutputStream({ events, connected }: { events: PipelineEvent[
   }, [events.length]);
 
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
-        <strong>Live output</strong>
-        <span style={{ fontSize: '0.8em', color: connected ? '#16a34a' : '#999' }}>
-          {connected ? '● live' : '○ disconnected'}
+    <div className="card card-tight">
+      <div className="spread" style={{ marginBottom: 10 }}>
+        <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)' }}>Live output</span>
+        <span
+          className="row"
+          style={{ fontSize: '0.75rem', color: connected ? 'var(--status-success)' : 'var(--text-tertiary)', gap: 6 }}
+        >
+          <span className={`badge-dot${connected ? ' pulse' : ''}`} style={{ color: 'currentColor' }} />
+          {connected ? 'live' : 'disconnected'}
         </span>
       </div>
       <div
         style={{
           maxHeight: 320,
           overflowY: 'auto',
-          background: '#0d1117',
-          color: '#c9d1d9',
-          borderRadius: 6,
-          padding: '0.6rem 0.75rem',
-          fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace',
-          fontSize: '0.82em',
-          lineHeight: 1.6,
+          background: 'var(--bg-inset)',
+          border: '1px solid var(--border)',
+          borderRadius: 'var(--radius-md)',
+          padding: '0.65rem 0.8rem',
+          fontFamily: 'var(--font-mono)',
+          fontSize: '0.78rem',
+          lineHeight: 1.7,
         }}
       >
-        {events.length === 0 && <div style={{ color: '#666' }}>No events yet.</div>}
-        {events.map((event, i) => {
-          const { icon, text } = formatEvent(event);
-          return (
-            <div key={i} style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-              <span style={{ opacity: 0.6 }}>{icon}</span> {text}
-            </div>
-          );
-        })}
+        {events.length === 0 && <div className="muted">No events yet.</div>}
+        <AnimatePresence initial={false}>
+          {events.map((event, i) => {
+            const { icon, text, tone } = formatEvent(event);
+            return (
+              <motion.div
+                key={i}
+                initial={{ opacity: 0, x: -6 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.22, ease: 'easeOut' }}
+                style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: tone ?? 'var(--text-secondary)' }}
+              >
+                <span style={{ opacity: 0.7 }}>{icon}</span> {text}
+              </motion.div>
+            );
+          })}
+        </AnimatePresence>
         <div ref={bottomRef} />
       </div>
     </div>

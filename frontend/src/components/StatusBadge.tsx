@@ -1,33 +1,30 @@
 import type { StageStatus } from '../api/client';
 
-const COLORS: Record<StageStatus, string> = {
-  pending: '#888',
-  running: '#2563eb',
-  awaiting_review: '#b45309',
-  approved: '#16a34a',
-  edited: '#16a34a',
-  rejected: '#dc2626',
-  failed: '#dc2626',
-  failed_interrupted: '#dc2626',
-  completed: '#16a34a',
+const STATUS_STYLE: Record<StageStatus, { color: string; bg: string; label?: string; pulse?: boolean }> = {
+  pending: { color: 'var(--status-pending)', bg: 'var(--status-pending-soft)' },
+  running: { color: 'var(--status-running)', bg: 'var(--status-running-soft)', pulse: true },
+  awaiting_review: { color: 'var(--status-review)', bg: 'var(--status-review-soft)', label: 'needs review', pulse: true },
+  approved: { color: 'var(--status-success)', bg: 'var(--status-success-soft)' },
+  edited: { color: 'var(--status-success)', bg: 'var(--status-success-soft)' },
+  rejected: { color: 'var(--status-danger)', bg: 'var(--status-danger-soft)' },
+  failed: { color: 'var(--status-danger)', bg: 'var(--status-danger-soft)' },
+  failed_interrupted: { color: 'var(--status-danger)', bg: 'var(--status-danger-soft)', label: 'interrupted' },
+  completed: { color: 'var(--status-success)', bg: 'var(--status-success-soft)' },
 };
 
 export function StatusBadge({ status }: { status: StageStatus }) {
-  const color = COLORS[status] ?? '#888';
+  const style = STATUS_STYLE[status] ?? STATUS_STYLE.pending;
   return (
     <span
+      className="badge"
       style={{
-        display: 'inline-block',
-        padding: '0.15em 0.6em',
-        borderRadius: '999px',
-        fontSize: '0.8em',
-        fontWeight: 600,
-        color: '#fff',
-        background: color,
-        whiteSpace: 'nowrap',
+        color: style.color,
+        background: style.bg,
+        borderColor: `color-mix(in srgb, ${style.color} 35%, transparent)`,
       }}
     >
-      {status.replace(/_/g, ' ')}
+      <span className={`badge-dot${style.pulse ? ' pulse' : ''}`} />
+      {style.label ?? status.replace(/_/g, ' ')}
     </span>
   );
 }

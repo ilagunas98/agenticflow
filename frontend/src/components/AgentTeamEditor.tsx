@@ -45,11 +45,13 @@ function AgentCard({
   };
 
   return (
-    <div style={{ border: '1px solid #ddd', borderRadius: 8, padding: '0.9rem', marginBottom: '0.75rem' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-        <h4 style={{ margin: 0, fontFamily: 'monospace' }}>{agent.name}</h4>
+    <div className="card card-tight" style={{ marginBottom: 'var(--space-3)' }}>
+      <div className="spread">
+        <h4 className="mono" style={{ color: 'var(--accent-cyan)' }}>
+          {agent.name}
+        </h4>
         {editable && !editing && (
-          <button type="button" onClick={() => setEditing(true)}>
+          <button type="button" className="btn btn-sm" onClick={() => setEditing(true)}>
             Edit
           </button>
         )}
@@ -57,61 +59,80 @@ function AgentCard({
 
       {!editing ? (
         <>
-          <p style={{ margin: '0.4rem 0' }}>{agent.description}</p>
-          <p style={{ fontSize: '0.85em', color: '#666' }}>
-            <strong>Tools:</strong> {agent.tools?.join(', ') || 'inherits all'}
-            {agent.model ? ` · Model: ${agent.model}` : ''}
-            {agent.maxTurns ? ` · Max turns: ${agent.maxTurns}` : ''}
-          </p>
-          <details>
-            <summary style={{ cursor: 'pointer', fontSize: '0.9em' }}>System prompt</summary>
-            <pre style={{ whiteSpace: 'pre-wrap', fontSize: '0.85em', background: '#f7f7f7', padding: '0.5rem', borderRadius: 4 }}>
+          <p style={{ margin: '0.5rem 0' }}>{agent.description}</p>
+          <div className="row muted" style={{ fontSize: '0.8rem', gap: 6 }}>
+            <span>
+              <strong style={{ color: 'var(--text-secondary)' }}>Tools:</strong> {agent.tools?.join(', ') || 'inherits all'}
+            </span>
+            {agent.model && <span>· Model: {agent.model}</span>}
+            {agent.maxTurns && <span>· Max turns: {agent.maxTurns}</span>}
+          </div>
+          <details style={{ marginTop: 'var(--space-2)' }}>
+            <summary style={{ cursor: 'pointer', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>System prompt</summary>
+            <pre
+              className="mono"
+              style={{
+                whiteSpace: 'pre-wrap',
+                fontSize: '0.8rem',
+                background: 'var(--bg-inset)',
+                border: '1px solid var(--border)',
+                padding: 'var(--space-3)',
+                borderRadius: 'var(--radius-sm)',
+                marginTop: '0.4rem',
+                color: 'var(--text-secondary)',
+              }}
+            >
               {agent.systemPrompt}
             </pre>
           </details>
-          <p style={{ fontSize: '0.85em', color: '#888', fontStyle: 'italic', marginTop: '0.5rem' }}>
+          <p className="muted" style={{ fontStyle: 'italic', marginTop: 'var(--space-3)', fontSize: '0.8rem' }}>
             Why: {agent.rationale}
           </p>
         </>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.5rem' }}>
-          <label>
-            Description
-            <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} style={{ width: '100%' }} />
+        <div className="stack" style={{ marginTop: 'var(--space-3)' }}>
+          <label className="field">
+            <span className="field-label">Description</span>
+            <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} />
           </label>
-          <label>
-            System prompt
-            <textarea value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} rows={6} style={{ width: '100%', fontFamily: 'monospace' }} />
+          <label className="field">
+            <span className="field-label">System prompt</span>
+            <textarea value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} rows={6} />
           </label>
           <div>
-            <div style={{ fontSize: '0.85em', marginBottom: '0.25rem' }}>Tools</div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-              {KNOWN_TOOLS.map((tool) => (
-                <label key={tool} style={{ fontSize: '0.85em' }}>
-                  <input type="checkbox" checked={tools.includes(tool)} onChange={() => toggleTool(tool)} /> {tool}
-                </label>
-              ))}
+            <div className="field-label" style={{ marginBottom: 6 }}>
+              Tools
+            </div>
+            <div className="row" style={{ gap: 6 }}>
+              {KNOWN_TOOLS.map((tool) => {
+                const checked = tools.includes(tool);
+                return (
+                  <label key={tool} className={`checkbox-pill${checked ? ' checked' : ''}`}>
+                    <input type="checkbox" checked={checked} onChange={() => toggleTool(tool)} /> {tool}
+                  </label>
+                );
+              })}
             </div>
           </div>
-          <div style={{ display: 'flex', gap: '0.75rem' }}>
-            <label style={{ flex: 1 }}>
-              Model
-              <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="inherit" style={{ width: '100%' }} />
+          <div className="row" style={{ gap: 12 }}>
+            <label className="field" style={{ flex: 1 }}>
+              <span className="field-label">Model</span>
+              <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="inherit" />
             </label>
-            <label style={{ flex: 1 }}>
-              Max turns
-              <input value={maxTurns} onChange={(e) => setMaxTurns(e.target.value)} placeholder="none" style={{ width: '100%' }} />
+            <label className="field" style={{ flex: 1 }}>
+              <span className="field-label">Max turns</span>
+              <input value={maxTurns} onChange={(e) => setMaxTurns(e.target.value)} placeholder="none" />
             </label>
           </div>
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <button type="button" onClick={() => save.mutate()} disabled={save.isPending}>
+          <div className="row">
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => save.mutate()} disabled={save.isPending}>
               {save.isPending ? 'Saving…' : 'Save'}
             </button>
-            <button type="button" onClick={() => setEditing(false)} disabled={save.isPending}>
+            <button type="button" className="btn btn-sm" onClick={() => setEditing(false)} disabled={save.isPending}>
               Cancel
             </button>
           </div>
-          {save.isError && <p style={{ color: 'crimson' }}>{(save.error as Error).message}</p>}
+          {save.isError && <p className="callout-error">{(save.error as Error).message}</p>}
         </div>
       )}
     </div>
@@ -132,8 +153,8 @@ export function AgentTeamEditor({
   return (
     <div>
       {team.orchestrationNotes && (
-        <p style={{ background: '#eff6ff', padding: '0.6rem', borderRadius: 6, fontSize: '0.9em' }}>
-          <strong>Orchestration notes:</strong> {team.orchestrationNotes}
+        <p className="callout-info" style={{ marginBottom: 'var(--space-4)' }}>
+          <strong style={{ color: 'var(--text-primary)' }}>Orchestration notes:</strong> {team.orchestrationNotes}
         </p>
       )}
       {team.agents.map((agent) => (
