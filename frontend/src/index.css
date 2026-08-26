@@ -337,6 +337,31 @@ code {
   box-shadow: var(--shadow-md);
 }
 
+/* A card that lifts on hover but isn't itself a link, because it contains its
+   own actions — a link can't legally nest another link or a button. */
+.card-interactive {
+  transition:
+    transform 0.18s ease,
+    border-color 0.18s ease,
+    background 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.card-interactive:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+.card-title-link {
+  text-decoration: none;
+  color: inherit;
+}
+
+.card-title-link:hover h3 {
+  color: var(--accent-violet);
+}
+
 /* ---------- Buttons ---------- */
 
 .btn {

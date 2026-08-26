@@ -34,6 +34,18 @@ export interface Project {
   currentStage: string;
 }
 
+/** A project plus its live pipeline status, as served by `GET /api/projects`. */
+export interface ProjectSummary extends Project {
+  currentStatus: StageStatus | null;
+  currentLoopId: string | null;
+  awaitingReview: boolean;
+  isRunning: boolean;
+  hasFailed: boolean;
+  /** Free to take a new feature request right now. */
+  canStartLoop: boolean;
+  blockedReason?: string;
+}
+
 export const STAGES = [
   'IDEATION',
   'PLANNING',
@@ -187,7 +199,7 @@ export interface ReviewInput {
 export const api = {
   health: () => request<{ status: string }>('/health'),
 
-  listProjects: () => request<Project[]>('/api/projects'),
+  listProjects: () => request<ProjectSummary[]>('/api/projects'),
   getProject: (id: string) => request<Project>(`/api/projects/${id}`),
   createProject: (input: { name: string; description: string; techStack?: string }) =>
     request<Project>('/api/projects', { method: 'POST', body: JSON.stringify(input) }),

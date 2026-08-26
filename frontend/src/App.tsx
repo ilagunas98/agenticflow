@@ -5,6 +5,7 @@ import { ProjectDetailPage } from './pages/ProjectDetailPage';
 import { ReviewPage } from './pages/ReviewPage';
 import { KnowledgeBasePage } from './pages/KnowledgeBasePage';
 import { IdeationPage } from './pages/IdeationPage';
+import { SubmitFeaturePage } from './pages/SubmitFeaturePage';
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, staleTime: 2000 } },
@@ -49,10 +50,15 @@ function App() {
                 Agentic<span className="flow">Flow</span>
               </span>
             </Link>
+            {/* Always reachable: an idea shouldn't need three clicks into a project. */}
+            <Link to="/submit" className="btn btn-primary btn-sm">
+              + Feature
+            </Link>
           </header>
           <main className="app-main">
             <Routes>
               <Route path="/" element={<ProjectListPage />} />
+              <Route path="/submit" element={<SubmitFeaturePage />} />
               <Route path="/projects/:id" element={<ProjectDetailPage />} />
               <Route path="/projects/:id/review" element={<ReviewPage />} />
               <Route path="/projects/:id/ideation" element={<IdeationPage />} />

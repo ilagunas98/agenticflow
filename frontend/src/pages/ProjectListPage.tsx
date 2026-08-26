@@ -2,7 +2,61 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
-import { api } from '../api/client';
+import { api, type ProjectSummary } from '../api/client';
+
+const STAGE_BADGE: React.CSSProperties = {
+  color: 'var(--accent-cyan)',
+  background: 'rgba(34,211,238,0.12)',
+  borderColor: 'rgba(34,211,238,0.3)',
+};
+
+/**
+ * The "does this need me?" line. With auto-advance on, a review gate is the only
+ * thing that stalls a project, so which projects are waiting is the question the
+ * dashboard most needs to answer.
+ */
+function ProjectStatus({ project }: { project: ProjectSummary }) {
+  if (project.awaitingReview) {
+    return (
+      <Link
+        to={`/projects/${project.id}/review`}
+        style={{ color: 'var(--status-review)', fontSize: '0.8rem', fontWeight: 600 }}
+      >
+        Waiting on your review →
+      </Link>
+    );
+  }
+  if (project.hasFailed) {
+    return (
+      <Link
+        to={`/projects/${project.id}`}
+        style={{ color: 'var(--status-danger)', fontSize: '0.8rem', fontWeight: 600 }}
+      >
+        Needs attention →
+      </Link>
+    );
+  }
+  if (project.isRunning) {
+    return (
+      <span className="muted" style={{ fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        <span className="badge-dot pulse" style={{ color: 'var(--status-running)' }} />
+        Building…
+      </span>
+    );
+  }
+  if (project.canStartLoop) {
+    return (
+      <span className="muted" style={{ fontSize: '0.8rem' }}>
+        {project.currentLoop > 0 ? 'Idle — ready for work' : 'No loops yet'}
+      </span>
+    );
+  }
+  return (
+    <span className="muted" style={{ fontSize: '0.8rem' }}>
+      Ready to start {project.currentStage.replace(/_/g, ' ').toLowerCase()}
+    </span>
+  );
+}
 
 export function ProjectListPage() {
   const queryClient = useQueryClient();
@@ -92,19 +146,39 @@ export function ProjectListPage() {
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.25, delay: i * 0.04, ease: 'easeOut' }}
+            className="card card-interactive"
+            style={{ display: 'flex', flexDirection: 'column', height: '100%' }}
           >
-            <Link to={`/projects/${p.id}`} className="card card-link" style={{ display: 'block', height: '100%' }}>
-              <div className="spread" style={{ alignItems: 'flex-start' }}>
-                <h3>{p.name}</h3>
-              </div>
+            <Link to={`/projects/${p.id}`} className="card-title-link" style={{ display: 'block' }}>
+              <h3>{p.name}</h3>
               <p style={{ marginTop: 6, fontSize: '0.85rem' }}>{p.description}</p>
-              <div className="row" style={{ marginTop: 'var(--space-4)', justifyContent: 'space-between' }}>
-                <span className="muted mono">loop {p.currentLoop}</span>
-                <span className="badge" style={{ color: 'var(--accent-cyan)', background: 'rgba(34,211,238,0.12)', borderColor: 'rgba(34,211,238,0.3)' }}>
-                  {p.currentStage.replace(/_/g, ' ')}
-                </span>
-              </div>
             </Link>
+
+            <div className="row" style={{ marginTop: 'var(--space-4)', justifyContent: 'space-between' }}>
+              <span className="muted mono">loop {p.currentLoop}</span>
+              <span className="badge" style={STAGE_BADGE}>
+                {p.currentStage.replace(/_/g, ' ')}
+              </span>
+            </div>
+
+            <div
+              className="row"
+              style={{
+                marginTop: 'var(--space-3)',
+                paddingTop: 'var(--space-3)',
+                borderTop: '1px solid var(--border)',
+                justifyContent: 'space-between',
+              }}
+            >
+              <ProjectStatus project={p} />
+              {/* The whole point of the feature form: when a project is idle, the
+                  fastest path from "I have an idea" to a running loop. */}
+              {p.canStartLoop && (
+                <Link to={`/submit?project=${p.id}`} className="btn btn-ghost btn-sm">
+                  + Feature
+                </Link>
+              )}
+            </div>
           </motion.div>
         ))}
       </div>

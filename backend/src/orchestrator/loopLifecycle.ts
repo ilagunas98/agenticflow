@@ -42,18 +42,23 @@ export type StartLoopInput =
  * pipeline never actually writes on loop close, so every project was permanently
  * stuck after its first loop.)
  */
+export function loopStartBlockedReason(
+  projectId: string,
+  state: PipelineState | null,
+): string | undefined {
+  if (!state) return undefined;
+  if (state.currentStage === 'IDEATION') return undefined;
+  return (
+    `Project ${projectId} already has an active loop (${state.currentLoopId}, stage ` +
+    `${state.currentStage}/${state.currentStatus}). Finish it before starting another.`
+  );
+}
+
 export async function canStartLoop(
   projectId: string,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const state = await loadState(projectId);
-  if (!state) return { ok: true };
-  if (state.currentStage === 'IDEATION') return { ok: true };
-  return {
-    ok: false,
-    reason:
-      `Project ${projectId} already has an active loop (${state.currentLoopId}, stage ` +
-      `${state.currentStage}/${state.currentStatus}). Finish it before starting another.`,
-  };
+  const reason = loopStartBlockedReason(projectId, await loadState(projectId));
+  return reason ? { ok: false, reason } : { ok: true };
 }
 
 export async function startLoop(projectId: string, input: StartLoopInput): Promise<PipelineState> {
