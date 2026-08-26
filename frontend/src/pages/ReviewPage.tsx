@@ -12,6 +12,21 @@ const REWIND_SOURCE: Partial<Record<Stage, Stage>> = {
   IMPLEMENTATION_REVIEW: 'IMPLEMENTATION',
 };
 
+/** The stage an approval advances into — what auto-advance will launch. */
+const APPROVES_INTO: Partial<Record<Stage, Stage>> = {
+  PLAN_REVIEW: 'AGENT_DESIGN',
+  AGENT_DESIGN_REVIEW: 'IMPLEMENTATION',
+  IMPLEMENTATION_REVIEW: 'BUGFIX',
+};
+
+function humanize(stage: Stage): string {
+  return stage
+    .toLowerCase()
+    .split('_')
+    .map((w) => w[0]!.toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
 function rewindOptions(gate: Stage): Stage[] {
   const source = REWIND_SOURCE[gate];
   if (!source) return [];
@@ -34,6 +49,12 @@ function ReviewActions({
   const [notes, setNotes] = useState('');
   const [rewindTo, setRewindTo] = useState<Stage | ''>('');
   const options = rewindOptions(gate);
+
+  // Already in cache from the page's own state query — this is a read, not a refetch.
+  const stateQuery = useQuery({ queryKey: ['state', projectId], queryFn: () => api.getState(projectId) });
+  const autoAdvance = stateQuery.data?.autoAdvance ?? false;
+  const approvesInto = APPROVES_INTO[gate];
+  const redoes = rewindTo || REWIND_SOURCE[gate];
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['state', projectId] });
@@ -59,6 +80,14 @@ function ReviewActions({
       <div className="section-title" style={{ marginBottom: 'var(--space-3)' }}>
         Decision
       </div>
+      {/* With auto-advance on, a decision here is also the "go" for the next
+          stage — say so before they click, not after it's already running. */}
+      {autoAdvance && (
+        <p className="callout-info" style={{ marginBottom: 'var(--space-3)' }}>
+          Auto-advance is on: approving starts <strong>{approvesInto ? humanize(approvesInto) : 'the next stage'}</strong>{' '}
+          immediately, and rejecting re-runs <strong>{redoes ? humanize(redoes) : 'this stage'}</strong> with your notes.
+        </p>
+      )}
       <button type="button" className="btn btn-primary" onClick={() => approve.mutate()} disabled={approve.isPending || reject.isPending}>
         {canEditContent && editedContent !== undefined ? 'Save edits & approve' : '✓ Approve'}
       </button>

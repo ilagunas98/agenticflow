@@ -99,6 +99,8 @@ export interface StateAndHistory {
   resumable: ResumableInfo;
   /** Keyed `"<loopId>:<STAGE>"`. */
   spend: Record<string, SpendRecord>;
+  /** Server-wide: does a review decision chain straight into the next stage? */
+  autoAdvance: boolean;
   stageBudgets?: Record<string, StageBudget>;
 }
 

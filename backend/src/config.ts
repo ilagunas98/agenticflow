@@ -8,6 +8,14 @@ const envSchema = z.object({
   AUTH_TOKEN: z.string().optional(),
   DATA_DIR: z.string().default('./data'),
   MAX_CONCURRENT_STAGE_RUNS: z.coerce.number().int().positive().default(2),
+  // Chain straight into the next Claude stage after a review decision or a loop
+  // start, instead of waiting for a human to click Start each time. Review gates
+  // themselves are never auto-decided — this only automates the "go" that
+  // follows a decision. Set false to supervise every stage launch.
+  AUTO_ADVANCE: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
   PLANNING_MAX_TURNS: z.coerce.number().int().positive().default(20),
   PLANNING_MAX_BUDGET_USD: z.coerce.number().positive().default(2),
   AGENT_DESIGN_MAX_TURNS: z.coerce.number().int().positive().default(20),
@@ -34,6 +42,7 @@ export const config = {
   authToken: parsed.AUTH_TOKEN,
   dataDir: path.resolve(parsed.DATA_DIR),
   maxConcurrentStageRuns: parsed.MAX_CONCURRENT_STAGE_RUNS,
+  autoAdvance: parsed.AUTO_ADVANCE,
   stageBudgets: {
     PLANNING: { maxTurns: parsed.PLANNING_MAX_TURNS, maxBudgetUsd: parsed.PLANNING_MAX_BUDGET_USD },
     AGENT_DESIGN: {

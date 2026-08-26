@@ -1,6 +1,6 @@
 import { buildServer } from './api/server.js';
 import { config } from './config.js';
-import { registerStageHandler, recoverAll } from './orchestrator/orchestrator.js';
+import { configureAutoAdvance, registerStageHandler, recoverAll } from './orchestrator/orchestrator.js';
 import { AgentDesignStageHandler } from './orchestrator/stages/agentDesign.js';
 import { BugfixStageHandler } from './orchestrator/stages/bugfix.js';
 import { ImplementationStageHandler } from './orchestrator/stages/implementation.js';
@@ -23,6 +23,11 @@ async function main(): Promise<void> {
   if (config.suggestionsEnabled) {
     registerSuggestionGenerator(new SuggestionGenerator());
   }
+
+  configureAutoAdvance({
+    enabled: config.autoAdvance,
+    maxConcurrent: config.maxConcurrentStageRuns,
+  });
 
   const projects = await listProjects();
   await recoverAll(projects.map((p) => p.id));

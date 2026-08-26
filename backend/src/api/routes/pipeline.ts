@@ -5,13 +5,15 @@ import { config } from '../../config.js';
 import {
   applyReview,
   completeStageStub,
+  getAutoAdvancePolicy,
   getResumableInfo,
   loadState,
   OrchestratorError,
   readHistory,
+  startLoop,
   startStage,
 } from '../../orchestrator/orchestrator.js';
-import { LoopLifecycleError, startLoop } from '../../orchestrator/loopLifecycle.js';
+import { LoopLifecycleError } from '../../orchestrator/loopLifecycle.js';
 import { stageSchema } from '../../projects/schemas.js';
 
 /** Either promote an existing ideation entry, or supply a fresh idea inline. */
@@ -46,16 +48,17 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
   app.get('/:id/state', async (request, reply) => {
     const { id } = request.params as { id: string };
     const state = await loadState(id);
+    const autoAdvance = getAutoAdvancePolicy().enabled;
     if (!state) {
       reply.code(404);
-      return { state: null, history: [], resumable: { resumable: false }, spend: {} };
+      return { state: null, history: [], resumable: { resumable: false }, spend: {}, autoAdvance };
     }
     const [history, resumable, spend] = await Promise.all([
       readHistory(id),
       getResumableInfo(id),
       readSpendLedger(id),
     ]);
-    return { state, history, resumable, spend, stageBudgets: config.stageBudgets };
+    return { state, history, resumable, spend, autoAdvance, stageBudgets: config.stageBudgets };
   });
 
   app.post('/:id/loops', async (request, reply) => {

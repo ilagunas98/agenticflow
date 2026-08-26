@@ -114,6 +114,7 @@ export function ProjectDetailPage() {
   const resumable = stateQuery.data?.resumable;
   const spend = stateQuery.data?.spend ?? {};
   const stageBudgets = stateQuery.data?.stageBudgets;
+  const autoAdvance = stateQuery.data?.autoAdvance ?? false;
 
   const canStartStage =
     state && CLAUDE_STAGES.includes(state.currentStage) && STARTABLE_STATUSES.has(state.currentStatus);
@@ -138,7 +139,22 @@ export function ProjectDetailPage() {
             <div className="mono muted" style={{ marginBottom: 6 }}>
               loop {state.currentLoopId}
             </div>
-            <StatusBadge status={state.currentStatus} />
+            <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+              {autoAdvance && (
+                <span
+                  className="badge"
+                  title="Approving a gate starts the next stage automatically. Gates themselves are never auto-approved."
+                  style={{
+                    color: 'var(--accent-cyan)',
+                    background: 'rgba(34,211,238,0.1)',
+                    borderColor: 'rgba(34,211,238,0.25)',
+                  }}
+                >
+                  Auto-advance
+                </span>
+              )}
+              <StatusBadge status={state.currentStatus} />
+            </div>
           </div>
         )}
       </div>

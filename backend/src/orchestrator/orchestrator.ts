@@ -14,7 +14,11 @@ import { logger } from '../utils/logger.js';
 import { readFrontmatterDoc, writeFrontmatterDoc } from '../utils/markdown.js';
 import { triggerSuggestionScan } from '../watcher/suggestionGenerator.js';
 import { promoteAgentTeam, PromotionError } from './agentTeamPromotion.js';
-import { finalizeLoop } from './loopLifecycle.js';
+import {
+  finalizeLoop,
+  startLoop as startLoopInner,
+  type StartLoopInput as LoopLifecycleStartInput,
+} from './loopLifecycle.js';
 import {
   appendHistory,
   loadState,
@@ -36,7 +40,7 @@ import {
 // circular import); these stay exported from here since that is where the rest of
 // the app has always imported them from.
 export { loadState, readHistory, rebuildStateFromHistory };
-export { canStartLoop, startLoop, type StartLoopInput } from './loopLifecycle.js';
+export { canStartLoop, type StartLoopInput } from './loopLifecycle.js';
 
 export class OrchestratorError extends Error {
   constructor(
@@ -75,6 +79,81 @@ const stageHandlers = new Map<Stage, StageHandler>();
 
 export function registerStageHandler(stage: Stage, handler: StageHandler): void {
   stageHandlers.set(stage, handler);
+}
+
+// --- Auto-advance: chaining stages without a human clicking Start each time ---
+
+export interface AutoAdvancePolicy {
+  enabled: boolean;
+  maxConcurrent: number;
+}
+
+/**
+ * Off unless something configures it, matching `registerStageHandler` and
+ * `registerSuggestionGenerator`: only the real server (index.ts) turns it on, so
+ * tests get the deterministic manual path unless they opt in explicitly.
+ */
+let autoAdvancePolicy: AutoAdvancePolicy = { enabled: false, maxConcurrent: 1 };
+
+export function configureAutoAdvance(policy: AutoAdvancePolicy): void {
+  autoAdvancePolicy = policy;
+}
+
+export function getAutoAdvancePolicy(): AutoAdvancePolicy {
+  return autoAdvancePolicy;
+}
+
+/**
+ * Chains straight into the next Claude stage after a human decision has left the
+ * pipeline sitting on one. The triggers are exactly the two places a human says
+ * "go": a review decision (approved, edited, *or* rejected — a rejection with
+ * notes is still an instruction to redo the stage) and starting a loop.
+ *
+ * Everything else still stops and waits, which is the point: a review gate is
+ * reached by `completeStage`, never by this, so no gate is ever auto-approved,
+ * and a finished loop parks on IDEATION rather than auto-picking the next idea.
+ *
+ * Fire-and-forget by design. The review decision is already persisted by the time
+ * this runs, so a failure to start (most likely an exhausted stage budget) must
+ * surface as an event and leave the stage `pending` for a human — never fail the
+ * review call that triggered it, and never mark the stage failed when it hasn't run.
+ */
+function scheduleAutoAdvance(projectId: string, state: PipelineState, trigger: string): void {
+  if (!autoAdvancePolicy.enabled) return;
+  if (!isClaudeStage(state.currentStage)) return;
+  if (!canTransition(state.currentStatus, 'start')) return;
+
+  const { currentStage: stage, currentLoopId: loopId } = state;
+  void (async () => {
+    try {
+      await startStage(projectId, { maxConcurrent: autoAdvancePolicy.maxConcurrent });
+      logger.info({ projectId, loopId, stage, trigger }, 'auto-advanced into stage');
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      eventBus.publish({
+        type: 'error',
+        projectId,
+        loopId,
+        stage,
+        data: { reason: `Auto-advance into ${stage} failed: ${reason}`, autoAdvance: true },
+      });
+      logger.warn({ projectId, loopId, stage, trigger, reason }, 'auto-advance could not start stage');
+    }
+  })();
+}
+
+/**
+ * `startLoop` + auto-advance. Promoting an ideation entry is itself a "go"
+ * signal, so the chain starts at Planning rather than making the human click
+ * Start once at the front of an otherwise automatic pipeline.
+ */
+export async function startLoop(
+  projectId: string,
+  input: LoopLifecycleStartInput,
+): Promise<PipelineState> {
+  const state = await startLoopInner(projectId, input);
+  scheduleAutoAdvance(projectId, state, 'loop started');
+  return state;
 }
 
 // --- Concurrency cap on simultaneous "big stage" runs, across all projects ---
@@ -515,6 +594,8 @@ export async function applyReview(projectId: string, input: ApplyReviewInput): P
     stage: nextStage,
     data: { reviewDecision: input.status },
   });
+
+  scheduleAutoAdvance(projectId, updated, `${gateStage} ${input.status}`);
 
   return updated;
 }

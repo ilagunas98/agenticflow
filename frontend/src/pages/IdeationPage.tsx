@@ -106,11 +106,13 @@ function EntryCard({
   entry,
   canStartLoop,
   blockedReason,
+  autoAdvance,
 }: {
   projectId: string;
   entry: IdeationEntry;
   canStartLoop: boolean;
   blockedReason?: string;
+  autoAdvance: boolean;
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -170,10 +172,16 @@ function EntryCard({
             type="button"
             className="btn btn-primary btn-sm"
             disabled={!canStartLoop || promote.isPending}
-            title={canStartLoop ? 'Start the next loop from this idea' : blockedReason}
+            title={
+              canStartLoop
+                ? autoAdvance
+                  ? 'Start the next loop from this idea — Planning begins immediately'
+                  : 'Start the next loop from this idea'
+                : blockedReason
+            }
             onClick={() => promote.mutate()}
           >
-            {promote.isPending ? 'Starting…' : 'Start loop →'}
+            {promote.isPending ? 'Starting…' : autoAdvance ? 'Start loop & plan →' : 'Start loop →'}
           </button>
         )}
       </div>
@@ -233,6 +241,8 @@ export function IdeationPage() {
     queryKey: ['ideation', projectId],
     queryFn: () => api.getIdeation(projectId),
   });
+  const stateQuery = useQuery({ queryKey: ['state', projectId], queryFn: () => api.getState(projectId) });
+  const autoAdvance = stateQuery.data?.autoAdvance ?? false;
 
   const scan = useMutation({
     mutationFn: () => api.scanRepo(projectId),
@@ -308,6 +318,7 @@ export function IdeationPage() {
               entry={entry}
               canStartLoop={inbox?.canStartLoop ?? false}
               blockedReason={inbox?.blockedReason}
+              autoAdvance={autoAdvance}
             />
           ))}
         </div>
@@ -332,6 +343,7 @@ export function IdeationPage() {
                   entry={entry}
                   canStartLoop={false}
                   blockedReason={inbox?.blockedReason}
+                  autoAdvance={autoAdvance}
                 />
               ))}
             </div>
