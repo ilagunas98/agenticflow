@@ -1,4 +1,9 @@
-const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:4100';
+// Empty means "same origin as this page". In dev that's the Vite server, which
+// proxies /api and /health through to the backend (see vite.config.ts); in a
+// deployment it's whatever reverse proxy serves the built assets. Either way the
+// browser talks to one host, so opening the GUI from another machine works.
+// Set VITE_API_BASE_URL to point at a backend on a different origin.
+const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
 const AUTH_TOKEN = import.meta.env.VITE_API_AUTH_TOKEN as string | undefined;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -19,7 +24,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export function sseUrl(path: string): string {
-  const url = new URL(`${BASE_URL}${path}`);
+  // `new URL` needs a base when BASE_URL is empty (same-origin), which is the default.
+  const url = new URL(`${BASE_URL}${path}`, window.location.origin);
   if (AUTH_TOKEN) url.searchParams.set('token', AUTH_TOKEN);
   return url.toString();
 }
