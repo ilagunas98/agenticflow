@@ -5,7 +5,6 @@ import { buildServer } from '../src/api/server.js';
 import type { QueryFn } from '../src/claude/client.js';
 import { ClaudeClient } from '../src/claude/client.js';
 import { SUBMIT_PLAN_MCP_NAME } from '../src/claude/tools/submissionTools.js';
-import { config } from '../src/config.js';
 import {
   loadState,
   recoverProject,
@@ -116,7 +115,10 @@ describe('Planning stage end-to-end (mocked Claude client)', () => {
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    await fs.rm(config.dataDir, { recursive: true, force: true });
+    // Scoped to this test's own project dir, not the whole (shared) dataDir — vitest
+    // runs test files in parallel by default, and other files' projects live under the
+    // same dataDir concurrently.
+    await fs.rm(paths.projectDir(PROJECT_ID), { recursive: true, force: true });
 
     const fakeClient = new ClaudeClient(makeFakeQueryFn('fake-session-1'));
     registerStageHandler('PLANNING', new PlanningStageHandler(fakeClient));
@@ -127,7 +129,7 @@ describe('Planning stage end-to-end (mocked Claude client)', () => {
 
   afterAll(async () => {
     await app.close();
-    await fs.rm(config.dataDir, { recursive: true, force: true });
+    await fs.rm(paths.projectDir(PROJECT_ID), { recursive: true, force: true });
   });
 
   it('creates the project', async () => {

@@ -1,15 +1,33 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import * as paths from '../../projects/paths.js';
-import { planSubmissionSchema } from '../../projects/schemas.js';
+import {
+  agentTeamManifestSchema,
+  agentTeamSubmissionSchema,
+  bugfixSubmissionSchema,
+  implementationCompletionSchema,
+  planSubmissionSchema,
+} from '../../projects/schemas.js';
 import { writeFrontmatterDoc } from '../../utils/markdown.js';
+import { appendKnowledgeEntries } from '../../knowledge/knowledgeStore.js';
+import { renderSubagentFile, subagentFileName } from '../subagentFiles.js';
 
 export const SUBMISSIONS_SERVER_NAME = 'submissions';
+
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
+export const SUBMIT_AGENT_TEAM_TOOL = 'submit_agent_team';
+export const MARK_IMPLEMENTATION_COMPLETE_TOOL = 'mark_implementation_complete';
+export const SUBMIT_LEARNINGS_TOOL = 'submit_learnings';
 
 /** MCP tool names are namespaced as mcp__<serverName>__<toolName> when Claude calls them. */
-export const SUBMIT_PLAN_MCP_NAME = `mcp__${SUBMISSIONS_SERVER_NAME}__${SUBMIT_PLAN_TOOL}`;
+const mcpName = (toolName: string) => `mcp__${SUBMISSIONS_SERVER_NAME}__${toolName}`;
+
+export const SUBMIT_PLAN_MCP_NAME = mcpName(SUBMIT_PLAN_TOOL);
+export const SUBMIT_AGENT_TEAM_MCP_NAME = mcpName(SUBMIT_AGENT_TEAM_TOOL);
+export const MARK_IMPLEMENTATION_COMPLETE_MCP_NAME = mcpName(MARK_IMPLEMENTATION_COMPLETE_TOOL);
+export const SUBMIT_LEARNINGS_MCP_NAME = mcpName(SUBMIT_LEARNINGS_TOOL);
 
 export interface SubmissionContext {
   projectId: string;
@@ -17,9 +35,8 @@ export interface SubmissionContext {
 }
 
 /**
- * Builds the submissions MCP server for a single stage invocation. Each
- * stage's `query()` call gets its own instance bound to that call's
- * projectId/loopId via closure, so the handler needs no extra threading.
+ * Builds the Planning stage's submissions MCP server (just `submit_plan`) —
+ * this stage's only permitted MCP tool alongside its read-only filesystem tools.
  */
 export function buildSubmissionsServer(ctx: SubmissionContext) {
   const submitPlan = tool(
@@ -55,9 +72,171 @@ export function buildSubmissionsServer(ctx: SubmissionContext) {
     },
   );
 
-  return createSdkMcpServer({
-    name: SUBMISSIONS_SERVER_NAME,
-    version: '0.1.0',
-    tools: [submitPlan],
-  });
+  return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitPlan] });
+}
+
+/**
+ * Builds the Agent Design stage's submissions MCP server (`submit_agent_team`).
+ * The handler renders each proposed agent into a standard Claude Code subagent
+ * `.md` file (frontmatter + system-prompt body) and writes it to the loop's
+ * STAGING directory (`loops/<loopId>/agent-team/`) — never directly into the
+ * live `code/.claude/agents/` discovery path. Promotion into that live path
+ * happens separately, only on human approval (see orchestrator/agentTeamPromotion.ts).
+ */
+export function buildAgentTeamSubmissionServer(ctx: SubmissionContext) {
+  const submitAgentTeam = tool(
+    SUBMIT_AGENT_TEAM_TOOL,
+    'Submit the designed subagent team for implementing the approved plan. Call this exactly once. ' +
+      'This is the ONLY way to end the Agent Design stage. Each agent becomes a standard Claude Code ' +
+      'subagent definition file, so write `description` as the natural-language text Claude itself will ' +
+      'use to decide when to delegate to this agent — its quality determines whether the team actually ' +
+      'gets used during implementation.',
+    {
+      orchestrationNotes: z
+        .string()
+        .default('')
+        .describe('Guidance for the Implementation stage on how/when to delegate to each agent.'),
+      agents: z
+        .array(
+          z.object({
+            name: z
+              .string()
+              .regex(/^[a-z][a-z0-9-]*$/, 'lowercase kebab-case, e.g. "code-reviewer"')
+              .describe('Unique, kebab-case identifier for this subagent.'),
+            description: z
+              .string()
+              .min(1)
+              .describe('Natural-language description of when to delegate to this agent (delegation-matching).'),
+            systemPrompt: z.string().min(1).describe("This agent's system prompt / role instructions."),
+            tools: z
+              .array(z.string())
+              .optional()
+              .describe('Least-privilege tool allowlist for this role, e.g. a reviewer gets Read/Grep/Glob only.'),
+            model: z.string().optional().describe('Model alias, e.g. "sonnet" | "opus" | "haiku" | "inherit".'),
+            maxTurns: z.number().int().positive().optional().describe('Runaway-turn cap for this subagent.'),
+            permissionMode: z.string().optional(),
+            rationale: z
+              .string()
+              .min(1)
+              .describe('Why this role/tool-set was chosen — shown to the human reviewer, never written to disk as part of the agent file.'),
+          }),
+        )
+        .min(1)
+        .describe('The proposed subagent team, at least one agent.'),
+    },
+    async (args) => {
+      const submission = agentTeamSubmissionSchema.parse(args);
+      const dir = paths.agentTeamDir(ctx.projectId, ctx.loopId);
+      await fs.mkdir(dir, { recursive: true });
+
+      for (const agent of submission.agents) {
+        const md = renderSubagentFile(agent);
+        await fs.writeFile(path.join(dir, subagentFileName(agent.name)), md, 'utf8');
+      }
+
+      const manifest = agentTeamManifestSchema.parse({
+        orchestrationNotes: submission.orchestrationNotes,
+        agents: submission.agents.map(({ systemPrompt: _systemPrompt, ...rest }) => rest),
+      });
+      await fs.writeFile(paths.agentTeamManifestPath(ctx.projectId, ctx.loopId), JSON.stringify(manifest, null, 2), 'utf8');
+
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: `Agent team (${submission.agents.length} agent(s)) submitted and staged for review. You may end your turn now.`,
+          },
+        ],
+      };
+    },
+  );
+
+  return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitAgentTeam] });
+}
+
+/**
+ * Builds the Implementation stage's submissions MCP server
+ * (`mark_implementation_complete`). Writing `changes.diff` is handled by the
+ * stage handler itself (via git, after the run), not by this tool.
+ */
+export function buildImplementationCompletionServer(ctx: SubmissionContext) {
+  const markComplete = tool(
+    MARK_IMPLEMENTATION_COMPLETE_TOOL,
+    'Mark the implementation work for this loop complete. Call this exactly once, when you are done. ' +
+      'This is the ONLY way to end the Implementation stage.',
+    {
+      summary: z.string().min(1).describe('What was implemented, in a few sentences.'),
+      knownIssues: z.array(z.string()).default([]).describe('Anything left unfinished, risky, or worth flagging.'),
+      filesTouched: z.array(z.string()).default([]).describe('Paths of files created or modified, relative to the repo root.'),
+    },
+    async (args) => {
+      const submission = implementationCompletionSchema.parse(args);
+      await fs.mkdir(paths.implementationDir(ctx.projectId, ctx.loopId), { recursive: true });
+      await fs.writeFile(
+        paths.implementationCompletionPath(ctx.projectId, ctx.loopId),
+        JSON.stringify({ ...submission, submittedAt: new Date().toISOString() }, null, 2),
+        'utf8',
+      );
+      return {
+        content: [{ type: 'text' as const, text: 'Implementation marked complete. You may end your turn now.' }],
+      };
+    },
+  );
+
+  return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [markComplete] });
+}
+
+/**
+ * Builds the Bug Fix / Learning stage's submissions MCP server (`submit_learnings`).
+ * Writes `bugfix/report.md` and appends each learning to the project-wide
+ * `knowledge/knowledge.jsonl`, regenerating the digest — extraction IS this
+ * stage's job, so no separate summarization call is needed.
+ */
+export function buildBugfixSubmissionServer(ctx: SubmissionContext) {
+  const submitLearnings = tool(
+    SUBMIT_LEARNINGS_TOOL,
+    'Submit a summary of the bug fixes made and any learnings worth remembering for future loops. ' +
+      'Call this exactly once, when you are done. This is the ONLY way to end the Bug Fix stage.',
+    {
+      fixesSummary: z.string().min(1).describe('What was fixed, in a few sentences.'),
+      learnings: z
+        .array(
+          z.object({
+            category: z.string().min(1).describe('A short category tag, e.g. "testing", "architecture", "pitfall".'),
+            title: z.string().min(1),
+            body: z.string().min(1).describe('The learning itself — specific and actionable for a future loop.'),
+            tags: z.array(z.string()).default([]),
+          }),
+        )
+        .default([])
+        .describe('Structured learnings to persist to the knowledge base for future loops.'),
+    },
+    async (args) => {
+      const submission = bugfixSubmissionSchema.parse(args);
+      await fs.mkdir(paths.bugfixDir(ctx.projectId, ctx.loopId), { recursive: true });
+
+      const doc = writeFrontmatterDoc(
+        { loopId: ctx.loopId, submittedAt: new Date().toISOString(), learningsCount: submission.learnings.length },
+        submission.fixesSummary,
+      );
+      await fs.writeFile(paths.bugfixReportPath(ctx.projectId, ctx.loopId), doc, 'utf8');
+
+      const recorded = await appendKnowledgeEntries(ctx.projectId, ctx.loopId, submission.learnings);
+      if (recorded.length) {
+        const lines = `${recorded.map((e) => JSON.stringify(e)).join('\n')}\n`;
+        await fs.appendFile(paths.bugfixLearningsJsonlPath(ctx.projectId, ctx.loopId), lines, 'utf8');
+      }
+
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: `Bug-fix report submitted; ${recorded.length} learning(s) recorded to the knowledge base. You may end your turn now.`,
+          },
+        ],
+      };
+    },
+  );
+
+  return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitLearnings] });
 }

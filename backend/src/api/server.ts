@@ -5,6 +5,8 @@ import { config } from '../config.js';
 import { projectsRoutes } from './routes/projects.js';
 import { pipelineRoutes } from './routes/pipeline.js';
 import { eventsRoutes } from './routes/events.js';
+import { loopsRoutes } from './routes/loops.js';
+import { knowledgeRoutes } from './routes/knowledge.js';
 
 export async function buildServer(): Promise<FastifyInstance> {
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test' });
@@ -16,7 +18,12 @@ export async function buildServer(): Promise<FastifyInstance> {
     if (!config.authToken) return; // auth disabled for local dev when unset
     if (request.routeOptions.url === '/health') return;
     const header = request.headers.authorization;
-    const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : undefined;
+    const headerToken = header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : undefined;
+    // EventSource (the SSE route) can't send custom headers from the browser, so it's the one
+    // place we also accept the token as a query param.
+    const isEventsRoute = request.routeOptions.url === '/api/projects/:id/events';
+    const queryToken = isEventsRoute ? (request.query as { token?: string })?.token : undefined;
+    const token = headerToken ?? queryToken;
     if (token !== config.authToken) {
       reply.code(401);
       throw app.httpErrors.unauthorized('Invalid or missing bearer token');
@@ -28,6 +35,8 @@ export async function buildServer(): Promise<FastifyInstance> {
   await app.register(projectsRoutes, { prefix: '/api/projects' });
   await app.register(pipelineRoutes, { prefix: '/api/projects' });
   await app.register(eventsRoutes, { prefix: '/api/projects' });
+  await app.register(loopsRoutes, { prefix: '/api/projects' });
+  await app.register(knowledgeRoutes, { prefix: '/api/projects' });
 
   return app;
 }

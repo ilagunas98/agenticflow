@@ -89,3 +89,70 @@ export const knowledgeEntrySchema = z.object({
   createdAt: z.string(),
 });
 export type KnowledgeEntry = z.infer<typeof knowledgeEntrySchema>;
+
+// --- Standard Claude Code subagent definition (.claude/agents/*.md frontmatter) ---
+// This is intentionally the real subagent frontmatter shape, not an invented spec —
+// see the plan's "Agent Design Stage — Output Format & Consumption" section.
+export const subagentFrontmatterSchema = z.object({
+  name: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]*$/, 'must be lowercase kebab-case, e.g. "code-reviewer"'),
+  description: z.string().min(1),
+  tools: z.array(z.string()).optional(),
+  model: z.string().optional(),
+  maxTurns: z.number().int().positive().optional(),
+  permissionMode: z.string().optional(),
+  disallowedTools: z.array(z.string()).optional(),
+  effort: z.string().optional(),
+});
+export type SubagentFrontmatter = z.infer<typeof subagentFrontmatterSchema>;
+
+export const agentTeamMemberSubmissionSchema = z.object({
+  name: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]*$/, 'must be lowercase kebab-case, e.g. "code-reviewer"'),
+  description: z.string().min(1),
+  systemPrompt: z.string().min(1),
+  tools: z.array(z.string()).optional(),
+  model: z.string().optional(),
+  maxTurns: z.number().int().positive().optional(),
+  permissionMode: z.string().optional(),
+  // App-only: shown to the human reviewer, never written into the .md file itself.
+  rationale: z.string().min(1),
+});
+export type AgentTeamMemberSubmission = z.infer<typeof agentTeamMemberSubmissionSchema>;
+
+export const agentTeamSubmissionSchema = z.object({
+  orchestrationNotes: z.string().default(''),
+  agents: z.array(agentTeamMemberSubmissionSchema).min(1),
+});
+export type AgentTeamSubmission = z.infer<typeof agentTeamSubmissionSchema>;
+
+/** Mirrors each staged agent's frontmatter + rationale for the review UI, without reparsing every .md. */
+export const agentTeamManifestSchema = z.object({
+  orchestrationNotes: z.string().default(''),
+  agents: z.array(
+    agentTeamMemberSubmissionSchema.omit({ systemPrompt: true }),
+  ),
+});
+export type AgentTeamManifest = z.infer<typeof agentTeamManifestSchema>;
+
+export const implementationCompletionSchema = z.object({
+  summary: z.string().min(1),
+  knownIssues: z.array(z.string()).default([]),
+  filesTouched: z.array(z.string()).default([]),
+});
+export type ImplementationCompletion = z.infer<typeof implementationCompletionSchema>;
+
+export const bugfixLearningSchema = z.object({
+  category: z.string().min(1),
+  title: z.string().min(1),
+  body: z.string().min(1),
+  tags: z.array(z.string()).default([]),
+});
+
+export const bugfixSubmissionSchema = z.object({
+  fixesSummary: z.string().min(1),
+  learnings: z.array(bugfixLearningSchema).default([]),
+});
+export type BugfixSubmission = z.infer<typeof bugfixSubmissionSchema>;

@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import { eventBus } from '../events/bus.js';
+import { hardResetTo } from '../git/gitClient.js';
 import * as paths from '../projects/paths.js';
 import { getProject, saveProject } from '../projects/projectStore.js';
 import {
@@ -11,6 +12,7 @@ import {
 } from '../projects/schemas.js';
 import { loopDirName } from '../utils/ids.js';
 import { logger } from '../utils/logger.js';
+import { promoteAgentTeam, PromotionError } from './agentTeamPromotion.js';
 import {
   canTransition,
   isClaudeStage,
@@ -314,6 +316,8 @@ async function readRejectionNotes(
 ): Promise<string | undefined> {
   const reviewPathByStage: Partial<Record<Stage, string>> = {
     PLANNING: paths.planReviewPath(projectId, loopId),
+    AGENT_DESIGN: paths.agentTeamReviewPath(projectId, loopId),
+    IMPLEMENTATION: paths.implementationReviewPath(projectId, loopId),
   };
   const reviewPath = reviewPathByStage[stage];
   if (!reviewPath || !(await pathExists(reviewPath))) return undefined;
@@ -416,12 +420,18 @@ export interface ApplyReviewInput {
   rewindTo?: Stage;
 }
 
+// Only PLAN_REVIEW has a single-document "edited" artifact in the plain overwrite-with-content
+// sense. AGENT_DESIGN_REVIEW's artifact is multiple files (edited via a dedicated per-file
+// staging endpoint before approval — see api/routes/loops.ts) and IMPLEMENTATION_REVIEW's
+// artifact is a diff of real code, neither of which fits "replace this one file's text".
 const REVIEW_ARTIFACT_PATH: Partial<Record<Stage, (projectId: string, loopId: string) => string>> = {
   PLAN_REVIEW: paths.planMdPath,
 };
 
 const REVIEW_JSON_PATH: Partial<Record<Stage, (projectId: string, loopId: string) => string>> = {
   PLAN_REVIEW: paths.planReviewPath,
+  AGENT_DESIGN_REVIEW: paths.agentTeamReviewPath,
+  IMPLEMENTATION_REVIEW: paths.implementationReviewPath,
 };
 
 /** Maps a review-gate stage back to the Claude stage that produced it, for redo/rejection. */
@@ -472,9 +482,25 @@ export async function applyReview(projectId: string, input: ApplyReviewInput): P
   let nextStage: Stage;
   let nextStatus: PipelineState['currentStatus'];
   if (input.status === 'rejected') {
+    if (gateStage === 'IMPLEMENTATION_REVIEW') {
+      await revertImplementationCode(projectId, state.currentLoopId);
+    }
     nextStage = input.rewindTo ?? REVIEW_GATE_SOURCE[gateStage] ?? gateStage;
     nextStatus = 'pending';
   } else {
+    // 'approved' or 'edited'
+    if (gateStage === 'AGENT_DESIGN_REVIEW') {
+      // Blocks the transition (throws) rather than silently entering IMPLEMENTATION
+      // with a half-updated team — see agentTeamPromotion.ts.
+      try {
+        await promoteAgentTeam(projectId, state.currentLoopId);
+      } catch (err) {
+        if (err instanceof PromotionError) {
+          throw new OrchestratorError(err.message, 500);
+        }
+        throw err;
+      }
+    }
     nextStage = REVIEW_GATES[gateStage] ?? gateStage;
     nextStatus = 'pending';
   }
@@ -504,4 +530,20 @@ export async function applyReview(projectId: string, input: ApplyReviewInput): P
   });
 
   return updated;
+}
+
+/**
+ * On an IMPLEMENTATION_REVIEW rejection, reverts code/ back to exactly the commit
+ * captured right before the Implementation stage ran (i.e. right after the approved
+ * agent team was promoted), discarding whatever the Implementation stage did.
+ */
+async function revertImplementationCode(projectId: string, loopId: string): Promise<void> {
+  const shaPath = paths.implementationPreStageShaPath(projectId, loopId);
+  if (!(await pathExists(shaPath))) {
+    logger.warn({ projectId, loopId }, 'no pre-stage sha recorded; skipping code/ revert on rejection');
+    return;
+  }
+  const sha = (await fs.readFile(shaPath, 'utf8')).trim();
+  await hardResetTo(paths.codeDir(projectId), sha);
+  logger.info({ projectId, loopId, sha }, 'reverted code/ to pre-implementation state after rejection');
 }

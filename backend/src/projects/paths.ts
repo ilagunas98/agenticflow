@@ -62,12 +62,51 @@ export function agentTeamDir(projectId: string, loopId: string): string {
   return path.join(loopDir(projectId, loopId), 'agent-team');
 }
 
+export function agentTeamManifestPath(projectId: string, loopId: string): string {
+  return path.join(agentTeamDir(projectId, loopId), 'manifest.json');
+}
+
+export function agentTeamMdPath(projectId: string, loopId: string, agentName: string): string {
+  return path.join(agentTeamDir(projectId, loopId), `${agentName}.md`);
+}
+
+export function agentTeamReviewPath(projectId: string, loopId: string): string {
+  return path.join(agentTeamDir(projectId, loopId), 'review.json');
+}
+
 export function implementationDir(projectId: string, loopId: string): string {
   return path.join(loopDir(projectId, loopId), 'implementation');
 }
 
+export function implementationChangesDiffPath(projectId: string, loopId: string): string {
+  return path.join(implementationDir(projectId, loopId), 'changes.diff');
+}
+
+export function implementationCompletionPath(projectId: string, loopId: string): string {
+  return path.join(implementationDir(projectId, loopId), 'completion.json');
+}
+
+export function implementationReviewPath(projectId: string, loopId: string): string {
+  return path.join(implementationDir(projectId, loopId), 'review.json');
+}
+
+/** App-owned metadata (not part of the plan's original doc list): the code/ HEAD sha
+ * captured right before the Implementation stage runs, so a rejection can hard-reset
+ * back to it without needing to reverse-engineer "the commit before this one". */
+export function implementationPreStageShaPath(projectId: string, loopId: string): string {
+  return path.join(implementationDir(projectId, loopId), 'pre-stage-sha.txt');
+}
+
 export function bugfixDir(projectId: string, loopId: string): string {
   return path.join(loopDir(projectId, loopId), 'bugfix');
+}
+
+export function bugfixReportPath(projectId: string, loopId: string): string {
+  return path.join(bugfixDir(projectId, loopId), 'report.md');
+}
+
+export function bugfixLearningsJsonlPath(projectId: string, loopId: string): string {
+  return path.join(bugfixDir(projectId, loopId), 'learnings.jsonl');
 }
 
 export function knowledgeDir(projectId: string): string {

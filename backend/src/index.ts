@@ -1,12 +1,18 @@
 import { buildServer } from './api/server.js';
 import { config } from './config.js';
 import { registerStageHandler, recoverAll } from './orchestrator/orchestrator.js';
+import { AgentDesignStageHandler } from './orchestrator/stages/agentDesign.js';
+import { BugfixStageHandler } from './orchestrator/stages/bugfix.js';
+import { ImplementationStageHandler } from './orchestrator/stages/implementation.js';
 import { PlanningStageHandler } from './orchestrator/stages/planning.js';
 import { listProjects } from './projects/projectStore.js';
 import { logger } from './utils/logger.js';
 
 async function main(): Promise<void> {
   registerStageHandler('PLANNING', new PlanningStageHandler());
+  registerStageHandler('AGENT_DESIGN', new AgentDesignStageHandler());
+  registerStageHandler('IMPLEMENTATION', new ImplementationStageHandler());
+  registerStageHandler('BUGFIX', new BugfixStageHandler());
 
   const projects = await listProjects();
   await recoverAll(projects.map((p) => p.id));
