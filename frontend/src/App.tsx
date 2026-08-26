@@ -4,6 +4,7 @@ import { ProjectListPage } from './pages/ProjectListPage';
 import { ProjectDetailPage } from './pages/ProjectDetailPage';
 import { ReviewPage } from './pages/ReviewPage';
 import { KnowledgeBasePage } from './pages/KnowledgeBasePage';
+import { IdeationPage } from './pages/IdeationPage';
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, staleTime: 2000 } },
@@ -54,6 +55,7 @@ function App() {
               <Route path="/" element={<ProjectListPage />} />
               <Route path="/projects/:id" element={<ProjectDetailPage />} />
               <Route path="/projects/:id/review" element={<ReviewPage />} />
+              <Route path="/projects/:id/ideation" element={<IdeationPage />} />
               <Route path="/projects/:id/knowledge" element={<KnowledgeBasePage />} />
             </Routes>
           </main>

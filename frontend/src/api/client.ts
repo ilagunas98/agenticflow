@@ -76,9 +76,59 @@ export interface HistoryEntry {
   note?: string;
 }
 
+export interface ResumableInfo {
+  resumable: boolean;
+  sdkSessionId?: string;
+  reason?: string;
+}
+
+export interface SpendRecord {
+  costUsd: number;
+  runs: number;
+  updatedAt: string;
+}
+
+export interface StageBudget {
+  maxTurns: number;
+  maxBudgetUsd: number;
+}
+
 export interface StateAndHistory {
   state: PipelineState | null;
   history: HistoryEntry[];
+  resumable: ResumableInfo;
+  /** Keyed `"<loopId>:<STAGE>"`. */
+  spend: Record<string, SpendRecord>;
+  stageBudgets?: Record<string, StageBudget>;
+}
+
+export type IdeationSource = 'human' | 'suggestion';
+export type IdeationStatus = 'pending' | 'consumed' | 'archived';
+
+export interface IdeationEntry {
+  id: string;
+  source: IdeationSource;
+  status: IdeationStatus;
+  createdAt: string;
+  title: string;
+  fileName: string;
+  body: string;
+  consumedAt?: string;
+  loopId?: string;
+  fromCommits?: string[];
+}
+
+export interface IdeationInbox {
+  entries: IdeationEntry[];
+  canStartLoop: boolean;
+  blockedReason?: string;
+}
+
+export interface ScanResult {
+  started: boolean;
+  reason?: string;
+  commits?: number;
+  headSha?: string;
 }
 
 export interface PlanArtifact {
@@ -141,9 +191,14 @@ export const api = {
     request<Project>('/api/projects', { method: 'POST', body: JSON.stringify(input) }),
 
   getState: (id: string) => request<StateAndHistory>(`/api/projects/${id}/state`),
-  startLoop: (id: string, input: { title: string; ideaMarkdown: string }) =>
+  /** Either promote an existing ideation entry, or supply a fresh idea inline. */
+  startLoop: (id: string, input: { ideationEntryId: string } | { title: string; ideaMarkdown: string }) =>
     request<PipelineState>(`/api/projects/${id}/loops`, { method: 'POST', body: JSON.stringify(input) }),
-  startStage: (id: string) => request<PipelineState>(`/api/projects/${id}/stage/start`, { method: 'POST' }),
+  startStage: (id: string, opts: { resume?: boolean } = {}) =>
+    request<PipelineState>(`/api/projects/${id}/stage/start`, {
+      method: 'POST',
+      body: JSON.stringify({ resume: opts.resume ?? false }),
+    }),
   completeStageStub: (id: string, summary: string) =>
     request<PipelineState>(`/api/projects/${id}/stage/complete-stub`, {
       method: 'POST',
@@ -180,4 +235,21 @@ export const api = {
     return request<KnowledgeEntry[]>(`/api/projects/${id}/knowledge${qs ? `?${qs}` : ''}`);
   },
   getKnowledgeIndex: (id: string) => request<string>(`/api/projects/${id}/knowledge/index`),
+
+  getIdeation: (id: string) => request<IdeationInbox>(`/api/projects/${id}/ideation`),
+  createIdeationEntry: (id: string, input: { title: string; body: string }) =>
+    request<IdeationEntry>(`/api/projects/${id}/ideation`, { method: 'POST', body: JSON.stringify(input) }),
+  updateIdeationEntry: (
+    id: string,
+    entryId: string,
+    input: { title?: string; body?: string; status?: 'pending' | 'archived' },
+  ) =>
+    request<IdeationEntry>(`/api/projects/${id}/ideation/${entryId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  deleteIdeationEntry: (id: string, entryId: string) =>
+    request<void>(`/api/projects/${id}/ideation/${entryId}`, { method: 'DELETE' }),
+  scanRepo: (id: string) =>
+    request<ScanResult>(`/api/projects/${id}/ideation/scan`, { method: 'POST' }),
 };

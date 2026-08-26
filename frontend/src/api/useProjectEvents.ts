@@ -9,7 +9,10 @@ export type PipelineEventType =
   | 'stage_completed'
   | 'review_required'
   | 'error'
-  | 'cost';
+  | 'cost'
+  | 'budget_exceeded'
+  | 'loop_completed'
+  | 'suggestions_ready';
 
 export interface PipelineEvent {
   type: PipelineEventType;
@@ -21,6 +24,15 @@ export interface PipelineEvent {
 }
 
 const MAX_BUFFERED_EVENTS = 300;
+
+const STATE_CHANGING_EVENTS = new Set<PipelineEventType>([
+  'stage_started',
+  'stage_completed',
+  'review_required',
+  'error',
+  'budget_exceeded',
+  'loop_completed',
+]);
 
 /**
  * Subscribes to a project's SSE stream. Auto-reconnects (native EventSource
@@ -52,13 +64,29 @@ export function useProjectEvents(projectId: string | undefined) {
       }
       setEvents((prev) => [...prev.slice(-(MAX_BUFFERED_EVENTS - 1)), event]);
 
-      if (event.type === 'stage_started' || event.type === 'stage_completed' || event.type === 'review_required' || event.type === 'error') {
+      if (STATE_CHANGING_EVENTS.has(event.type)) {
         void queryClient.invalidateQueries({ queryKey: ['state', projectId] });
         void queryClient.invalidateQueries({ queryKey: ['projects'] });
       }
+      // A finished loop frees the ideation inbox to start the next one, and a
+      // finished repo scan drops new suggestions into it.
+      if (event.type === 'loop_completed' || event.type === 'suggestions_ready') {
+        void queryClient.invalidateQueries({ queryKey: ['ideation', projectId] });
+      }
     };
 
-    const types: PipelineEventType[] = ['stage_started', 'tool_use', 'text', 'stage_completed', 'review_required', 'error', 'cost'];
+    const types: PipelineEventType[] = [
+      'stage_started',
+      'tool_use',
+      'text',
+      'stage_completed',
+      'review_required',
+      'error',
+      'cost',
+      'budget_exceeded',
+      'loop_completed',
+      'suggestions_ready',
+    ];
     for (const type of types) source.addEventListener(type, handle);
 
     return () => {

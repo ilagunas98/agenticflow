@@ -1,14 +1,14 @@
-import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type Stage } from '../api/client';
+import { api, type PipelineState, type SpendRecord, type Stage, type StageBudget } from '../api/client';
 import { useProjectEvents } from '../api/useProjectEvents';
 import { StageTimeline } from '../components/StageTimeline';
 import { StatusBadge } from '../components/StatusBadge';
 import { LiveOutputStream } from '../components/LiveOutputStream';
 
 const CLAUDE_STAGES: Stage[] = ['PLANNING', 'AGENT_DESIGN', 'IMPLEMENTATION', 'BUGFIX'];
-const STARTABLE_STATUSES = new Set(['pending', 'rejected', 'failed_interrupted']);
+const STARTABLE_STATUSES = new Set(['pending', 'rejected', 'failed', 'failed_interrupted']);
+const FAILED_STATUSES = new Set(['failed', 'failed_interrupted']);
 
 const REVIEW_LABELS: Partial<Record<Stage, string>> = {
   PLAN_REVIEW: 'Review plan',
@@ -24,47 +24,59 @@ function titleCase(stage: string): string {
     .join(' ');
 }
 
-function StartLoopForm({ projectId }: { projectId: string }) {
-  const queryClient = useQueryClient();
-  const [title, setTitle] = useState('');
-  const [ideaMarkdown, setIdeaMarkdown] = useState('');
+/**
+ * What this loop's stages have cost so far against their caps. A stage that hits
+ * its cap refuses to start, so this is the thing to look at when a Start button
+ * starts returning an error instead of running.
+ */
+function SpendSummary({
+  state,
+  spend,
+  budgets,
+}: {
+  state: PipelineState;
+  spend: Record<string, SpendRecord>;
+  budgets?: Record<string, StageBudget>;
+}) {
+  const rows = CLAUDE_STAGES.map((stage) => ({
+    stage,
+    record: spend[`${state.currentLoopId}:${stage}`],
+    budget: budgets?.[stage],
+  })).filter((r) => r.record);
 
-  const startLoop = useMutation({
-    mutationFn: () => api.startLoop(projectId, { title, ideaMarkdown }),
-    onSuccess: () => {
-      setTitle('');
-      setIdeaMarkdown('');
-      void queryClient.invalidateQueries({ queryKey: ['state', projectId] });
-      void queryClient.invalidateQueries({ queryKey: ['projects'] });
-    },
-  });
+  if (rows.length === 0) return null;
+  const total = rows.reduce((sum, r) => sum + (r.record?.costUsd ?? 0), 0);
 
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        startLoop.mutate();
-      }}
-      className="card stack"
-    >
-      <h3>Start a new loop</h3>
-      <p className="field-hint">
-        A full ideation inbox (suggestions from the repo watcher, promotable entries) is a later build phase — for
-        now, describe today&apos;s idea directly.
-      </p>
-      <label className="field">
-        <span className="field-label">Title</span>
-        <input required value={title} onChange={(e) => setTitle(e.target.value)} />
-      </label>
-      <label className="field">
-        <span className="field-label">Idea</span>
-        <textarea required value={ideaMarkdown} onChange={(e) => setIdeaMarkdown(e.target.value)} rows={4} />
-      </label>
-      <button type="submit" className="btn btn-primary" disabled={startLoop.isPending} style={{ alignSelf: 'flex-start' }}>
-        {startLoop.isPending ? 'Starting…' : 'Start loop'}
-      </button>
-      {startLoop.isError && <p className="callout-error">{(startLoop.error as Error).message}</p>}
-    </form>
+    <div className="section">
+      <div className="section-title">Spend this loop — ${total.toFixed(3)}</div>
+      <div className="row" style={{ gap: 'var(--space-4)', flexWrap: 'wrap' }}>
+        {rows.map(({ stage, record, budget }) => {
+          const exhausted = budget ? record!.costUsd >= budget.maxBudgetUsd : false;
+          return (
+            <div key={stage} className="card card-tight" style={{ minWidth: 180 }}>
+              <div className="muted mono" style={{ fontSize: '0.72rem' }}>
+                {titleCase(stage)}
+              </div>
+              <div
+                style={{
+                  fontSize: '1.05rem',
+                  fontWeight: 700,
+                  color: exhausted ? 'var(--status-danger)' : 'var(--text-primary)',
+                }}
+              >
+                ${record!.costUsd.toFixed(3)}
+                {budget && <span className="muted" style={{ fontWeight: 400, fontSize: '0.8rem' }}> / ${budget.maxBudgetUsd}</span>}
+              </div>
+              <div className="muted" style={{ fontSize: '0.72rem' }}>
+                {record!.runs} run{record!.runs === 1 ? '' : 's'}
+                {exhausted && ' · budget exhausted'}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
@@ -82,7 +94,7 @@ export function ProjectDetailPage() {
   const { events, connected } = useProjectEvents(projectId);
 
   const startStage = useMutation({
-    mutationFn: () => api.startStage(projectId),
+    mutationFn: (opts: { resume?: boolean } = {}) => api.startStage(projectId, opts),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['state', projectId] }),
   });
 
@@ -99,9 +111,13 @@ export function ProjectDetailPage() {
   const project = projectQuery.data!;
   const state = stateQuery.data?.state;
   const history = stateQuery.data?.history ?? [];
+  const resumable = stateQuery.data?.resumable;
+  const spend = stateQuery.data?.spend ?? {};
+  const stageBudgets = stateQuery.data?.stageBudgets;
 
   const canStartStage =
     state && CLAUDE_STAGES.includes(state.currentStage) && STARTABLE_STATUSES.has(state.currentStatus);
+  const hasFailed = state && FAILED_STATUSES.has(state.currentStatus);
   const needsReview = state?.currentStatus === 'awaiting_review';
   const needsNewLoop = !state || (state.currentStage === 'IDEATION' && state.currentStatus === 'pending');
 
@@ -135,8 +151,28 @@ export function ProjectDetailPage() {
 
       <div className="row" style={{ marginBottom: 'var(--space-5)' }}>
         {canStartStage && (
-          <button type="button" className="btn btn-primary" onClick={() => startStage.mutate()} disabled={startStage.isPending}>
-            {startStage.isPending ? 'Starting…' : `Start ${titleCase(state!.currentStage)}`}
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => startStage.mutate({})}
+            disabled={startStage.isPending}
+          >
+            {startStage.isPending
+              ? 'Starting…'
+              : `${hasFailed ? 'Retry' : 'Start'} ${titleCase(state!.currentStage)}`}
+          </button>
+        )}
+        {/* Resuming continues the interrupted SDK session instead of re-running
+            the stage from scratch — only offered when one was actually recorded. */}
+        {hasFailed && resumable?.resumable && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => startStage.mutate({ resume: true })}
+            disabled={startStage.isPending}
+            title={`Continue SDK session ${resumable.sdkSessionId}`}
+          >
+            Resume where it stopped
           </button>
         )}
         {needsReview && (
@@ -144,17 +180,37 @@ export function ProjectDetailPage() {
             {REVIEW_LABELS[state!.currentStage] ?? 'Review'} →
           </Link>
         )}
+        <Link to={`/projects/${projectId}/ideation`} className="btn btn-ghost">
+          Ideation
+        </Link>
         <Link to={`/projects/${projectId}/knowledge`} className="btn btn-ghost">
           Knowledge base
         </Link>
       </div>
       {startStage.isError && <p className="callout-error">{(startStage.error as Error).message}</p>}
+      {hasFailed && !resumable?.resumable && resumable?.reason && (
+        <p className="callout-info">Can&apos;t resume: {resumable.reason}</p>
+      )}
 
       {needsNewLoop && (
         <div className="section">
-          <StartLoopForm projectId={projectId} />
+          <div className="card stack">
+            <h3 style={{ margin: 0 }}>
+              {project.currentLoop > 0 ? `Loop ${project.currentLoop} is done` : 'No loop running yet'}
+            </h3>
+            <p className="field-hint" style={{ margin: 0 }}>
+              {project.currentLoop > 0
+                ? 'Pick the next idea from the ideation inbox — including anything the repo watcher suggested from the work that just landed.'
+                : 'Add an idea to the ideation inbox to start the first loop.'}
+            </p>
+            <Link to={`/projects/${projectId}/ideation`} className="btn btn-primary" style={{ alignSelf: 'flex-start' }}>
+              Open ideation inbox →
+            </Link>
+          </div>
         </div>
       )}
+
+      {state && <SpendSummary state={state} spend={spend} budgets={stageBudgets} />}
 
       <div className="section">
         <LiveOutputStream events={events} connected={connected} />
