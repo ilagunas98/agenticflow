@@ -18,6 +18,48 @@ export async function diffSince(
   return gitClient(cwd).diff([sinceSha, '--', '.', ...excludePathspecs.map((p) => `:!${p}`)]);
 }
 
+export interface CommitSummary {
+  sha: string;
+  message: string;
+  date: string;
+  author: string;
+}
+
+/**
+ * Commits reachable from HEAD but not from `sinceSha`. Passing `undefined`
+ * (nothing scanned yet) falls back to the most recent `maxCount` commits.
+ */
+export async function logSince(
+  cwd: string,
+  sinceSha: string | undefined,
+  maxCount = 50,
+): Promise<CommitSummary[]> {
+  const log = sinceSha
+    ? await gitClient(cwd).log({ from: sinceSha, to: 'HEAD', maxCount })
+    : await gitClient(cwd).log({ maxCount });
+  return log.all.map((c) => ({
+    sha: c.hash,
+    message: c.message,
+    date: c.date,
+    author: c.author_name,
+  }));
+}
+
+/** `git diff --stat` between two commits — a cheap, token-light shape-of-the-change summary. */
+export async function diffStat(cwd: string, sinceSha: string, toSha = 'HEAD'): Promise<string> {
+  return gitClient(cwd).diff([`${sinceSha}..${toSha}`, '--stat']);
+}
+
+/** True once the repo has at least one commit — `revparse HEAD` throws on an empty repo. */
+export async function hasCommits(cwd: string): Promise<boolean> {
+  try {
+    await currentSha(cwd);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function hardResetTo(cwd: string, sha: string): Promise<void> {
   await gitClient(cwd).reset(['--hard', sha]);
 }

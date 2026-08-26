@@ -9,6 +9,8 @@ import {
   bugfixSubmissionSchema,
   implementationCompletionSchema,
   planSubmissionSchema,
+  suggestionsSubmissionSchema,
+  type SuggestionsSubmission,
 } from '../../projects/schemas.js';
 import { writeFrontmatterDoc } from '../../utils/markdown.js';
 import { appendKnowledgeEntries } from '../../knowledge/knowledgeStore.js';
@@ -20,6 +22,7 @@ export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const SUBMIT_AGENT_TEAM_TOOL = 'submit_agent_team';
 export const MARK_IMPLEMENTATION_COMPLETE_TOOL = 'mark_implementation_complete';
 export const SUBMIT_LEARNINGS_TOOL = 'submit_learnings';
+export const SUBMIT_SUGGESTIONS_TOOL = 'submit_suggestions';
 
 /** MCP tool names are namespaced as mcp__<serverName>__<toolName> when Claude calls them. */
 const mcpName = (toolName: string) => `mcp__${SUBMISSIONS_SERVER_NAME}__${toolName}`;
@@ -28,6 +31,7 @@ export const SUBMIT_PLAN_MCP_NAME = mcpName(SUBMIT_PLAN_TOOL);
 export const SUBMIT_AGENT_TEAM_MCP_NAME = mcpName(SUBMIT_AGENT_TEAM_TOOL);
 export const MARK_IMPLEMENTATION_COMPLETE_MCP_NAME = mcpName(MARK_IMPLEMENTATION_COMPLETE_TOOL);
 export const SUBMIT_LEARNINGS_MCP_NAME = mcpName(SUBMIT_LEARNINGS_TOOL);
+export const SUBMIT_SUGGESTIONS_MCP_NAME = mcpName(SUBMIT_SUGGESTIONS_TOOL);
 
 export interface SubmissionContext {
   projectId: string;
@@ -239,4 +243,52 @@ export function buildBugfixSubmissionServer(ctx: SubmissionContext) {
   );
 
   return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitLearnings] });
+}
+
+/**
+ * Builds the repo-watcher's `submit_suggestions` server. Unlike the four stage
+ * tools, this one is *purely* a structured-capture mechanism: it validates and
+ * hands the submission back to its caller rather than writing anything itself.
+ * The other four write from the handler because their write IS the stage's
+ * completion artifact; this one isn't a pipeline gate at all, so persistence
+ * stays with the caller (see watcher/suggestionGenerator.ts).
+ */
+export function buildSuggestionsServer(onSubmitted: (submission: SuggestionsSubmission) => void) {
+  const submitSuggestions = tool(
+    SUBMIT_SUGGESTIONS_TOOL,
+    'Submit follow-up work suggestions derived from the recent commits. Call this exactly once, ' +
+      'even if you have no suggestions (submit an empty list). This is the ONLY way to finish.',
+    {
+      suggestions: z
+        .array(
+          z.object({
+            title: z.string().min(1).describe('A short, specific title for the suggested next piece of work.'),
+            body: z
+              .string()
+              .min(1)
+              .describe('The suggestion as Markdown — what to do and why, concrete enough to plan against.'),
+            rationale: z
+              .string()
+              .min(1)
+              .describe('What in the recent changes prompted this — cite the file or commit.'),
+          }),
+        )
+        .default([])
+        .describe('Zero or more suggestions. Prefer a few high-value ones over an exhaustive list.'),
+    },
+    async (args) => {
+      const submission = suggestionsSubmissionSchema.parse(args);
+      onSubmitted(submission);
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: `${submission.suggestions.length} suggestion(s) recorded to the ideation inbox. You may end your turn now.`,
+          },
+        ],
+      };
+    },
+  );
+
+  return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitSuggestions] });
 }

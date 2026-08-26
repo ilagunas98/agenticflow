@@ -7,7 +7,10 @@ export type PipelineEventType =
   | 'stage_completed'
   | 'review_required'
   | 'error'
-  | 'cost';
+  | 'cost'
+  | 'budget_exceeded'
+  | 'loop_completed'
+  | 'suggestions_ready';
 
 export interface PipelineEvent {
   type: PipelineEventType;

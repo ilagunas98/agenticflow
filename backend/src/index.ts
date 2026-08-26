@@ -6,6 +6,10 @@ import { BugfixStageHandler } from './orchestrator/stages/bugfix.js';
 import { ImplementationStageHandler } from './orchestrator/stages/implementation.js';
 import { PlanningStageHandler } from './orchestrator/stages/planning.js';
 import { listProjects } from './projects/projectStore.js';
+import {
+  registerSuggestionGenerator,
+  SuggestionGenerator,
+} from './watcher/suggestionGenerator.js';
 import { logger } from './utils/logger.js';
 
 async function main(): Promise<void> {
@@ -13,6 +17,12 @@ async function main(): Promise<void> {
   registerStageHandler('AGENT_DESIGN', new AgentDesignStageHandler());
   registerStageHandler('IMPLEMENTATION', new ImplementationStageHandler());
   registerStageHandler('BUGFIX', new BugfixStageHandler());
+
+  // Registered only here, never in tests — so the suite can never spawn a real
+  // Claude subprocess for post-stage suggestion generation.
+  if (config.suggestionsEnabled) {
+    registerSuggestionGenerator(new SuggestionGenerator());
+  }
 
   const projects = await listProjects();
   await recoverAll(projects.map((p) => p.id));

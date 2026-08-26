@@ -1,0 +1,61 @@
+import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { eventBus } from '../../events/bus.js';
+import type { StageRunContext } from '../orchestrator.js';
+
+/**
+ * Streams a stage's assistant output onto the per-project SSE bus as `text` and
+ * `tool_use` events. Every stage does this identically, and `tool_use` in
+ * particular is how the GUI shows an Implementation run delegating to a promoted
+ * subagent (an `Agent`/`Task` block naming it).
+ */
+export function streamToEventBus(ctx: StageRunContext): (message: SDKMessage) => void {
+  return (message) => {
+    if (message.type !== 'assistant') return;
+    for (const block of message.message.content) {
+      if (block.type === 'text') {
+        eventBus.publish({
+          type: 'text',
+          projectId: ctx.projectId,
+          loopId: ctx.loopId,
+          stage: ctx.stage,
+          data: { text: block.text },
+        });
+      } else if (block.type === 'tool_use') {
+        eventBus.publish({
+          type: 'tool_use',
+          projectId: ctx.projectId,
+          loopId: ctx.loopId,
+          stage: ctx.stage,
+          data: { name: block.name, input: block.input },
+        });
+      }
+    }
+  };
+}
+
+/**
+ * Resume options for a stage rerun. Always an explicit `resume: <sessionId>` —
+ * never `continue: true`, which resolves ambiguously across the loops and stages
+ * that all share `code/` as their cwd.
+ */
+export function resumeOptions(ctx: StageRunContext): Pick<Options, 'resume'> {
+  return ctx.resumeSessionId ? { resume: ctx.resumeSessionId } : {};
+}
+
+export function publishCost(
+  ctx: StageRunContext,
+  result: { costUsd: number; numTurns: number },
+): void {
+  eventBus.publish({
+    type: 'cost',
+    projectId: ctx.projectId,
+    loopId: ctx.loopId,
+    stage: ctx.stage,
+    data: { costUsd: result.costUsd, numTurns: result.numTurns },
+  });
+}
+
+/** Uniform trailing "…after N turn(s), $X" clause on every stage's summary line. */
+export function runSuffix(result: { numTurns: number; costUsd: number }, resumed: boolean): string {
+  return `after ${result.numTurns} turn(s), $${result.costUsd.toFixed(4)}${resumed ? ' (resumed session)' : ''}.`;
+}

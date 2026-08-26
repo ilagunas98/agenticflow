@@ -1,25 +1,32 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { readSpendLedger } from '../../claude/spendLedger.js';
 import { config } from '../../config.js';
 import {
   applyReview,
   completeStageStub,
+  getResumableInfo,
   loadState,
   OrchestratorError,
   readHistory,
-  startLoop,
   startStage,
 } from '../../orchestrator/orchestrator.js';
+import { LoopLifecycleError, startLoop } from '../../orchestrator/loopLifecycle.js';
 import { stageSchema } from '../../projects/schemas.js';
 
-const startLoopBody = z.object({
-  title: z.string().min(1),
-  ideaMarkdown: z.string().min(1),
-});
+/** Either promote an existing ideation entry, or supply a fresh idea inline. */
+const startLoopBody = z.union([
+  z.object({ ideationEntryId: z.string().min(1) }),
+  z.object({ title: z.string().min(1), ideaMarkdown: z.string().min(1) }),
+]);
 
 const completeStubBody = z.object({
   summary: z.string().min(1),
 });
+
+const startStageBody = z
+  .object({ resume: z.boolean().default(false) })
+  .default({ resume: false });
 
 const reviewBody = z.object({
   status: z.enum(['approved', 'edited', 'rejected']),
@@ -28,8 +35,8 @@ const reviewBody = z.object({
   rewindTo: stageSchema.optional(),
 });
 
-function handleOrchestratorError(app: FastifyInstance, err: unknown): never {
-  if (err instanceof OrchestratorError) {
+function handlePipelineError(app: FastifyInstance, err: unknown): never {
+  if (err instanceof OrchestratorError || err instanceof LoopLifecycleError) {
     throw app.httpErrors.createError(err.statusCode, err.message);
   }
   throw err;
@@ -41,10 +48,14 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
     const state = await loadState(id);
     if (!state) {
       reply.code(404);
-      return { state: null, history: [] };
+      return { state: null, history: [], resumable: { resumable: false }, spend: {} };
     }
-    const history = await readHistory(id);
-    return { state, history };
+    const [history, resumable, spend] = await Promise.all([
+      readHistory(id),
+      getResumableInfo(id),
+      readSpendLedger(id),
+    ]);
+    return { state, history, resumable, spend, stageBudgets: config.stageBudgets };
   });
 
   app.post('/:id/loops', async (request, reply) => {
@@ -55,16 +66,17 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
       reply.code(201);
       return state;
     } catch (err) {
-      handleOrchestratorError(app, err);
+      handlePipelineError(app, err);
     }
   });
 
   app.post('/:id/stage/start', async (request) => {
     const { id } = request.params as { id: string };
+    const { resume } = startStageBody.parse(request.body ?? {});
     try {
-      return await startStage(id, { maxConcurrent: config.maxConcurrentStageRuns });
+      return await startStage(id, { maxConcurrent: config.maxConcurrentStageRuns, resume });
     } catch (err) {
-      handleOrchestratorError(app, err);
+      handlePipelineError(app, err);
     }
   });
 
@@ -74,7 +86,7 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
     try {
       return await completeStageStub(id, body.summary);
     } catch (err) {
-      handleOrchestratorError(app, err);
+      handlePipelineError(app, err);
     }
   });
 
@@ -84,7 +96,7 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
     try {
       return await applyReview(id, body);
     } catch (err) {
-      handleOrchestratorError(app, err);
+      handlePipelineError(app, err);
     }
   });
 }

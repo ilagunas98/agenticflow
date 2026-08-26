@@ -245,4 +245,85 @@ describe('Restart recovery', () => {
     const reread = await loadState(RECOVERY_PROJECT_ID);
     expect(reread?.currentStatus).toBe('failed_interrupted');
   });
+
+  it('reports the interrupted stage as resumable once a session id was recorded for it', async () => {
+    const { getResumableInfo } = await import('../src/orchestrator/orchestrator.js');
+    const { recordSession } = await import('../src/claude/sessionIndex.js');
+
+    // Before a session exists there is nothing to resume, only to restart fresh.
+    expect((await getResumableInfo(RECOVERY_PROJECT_ID)).resumable).toBe(false);
+
+    await recordSession(
+      RECOVERY_PROJECT_ID,
+      'loop-0001',
+      'PLANNING',
+      'sdk-session-abc',
+      paths.codeDir(RECOVERY_PROJECT_ID),
+    );
+    const info = await getResumableInfo(RECOVERY_PROJECT_ID);
+    expect(info.resumable).toBe(true);
+    expect(info.sdkSessionId).toBe('sdk-session-abc');
+  });
+
+  it('resumes with an explicit `resume: <sessionId>` rather than `continue: true`', async () => {
+    const { startStage } = await import('../src/orchestrator/orchestrator.js');
+    const { waitForStatus } = await import('./testHelpers.js');
+
+    let seenOptions: any;
+    registerStageHandler(
+      'PLANNING',
+      new PlanningStageHandler(
+        new ClaudeClient(async function* spy({ options }) {
+          seenOptions = options;
+          yield {
+            type: 'result',
+            subtype: 'success',
+            session_id: 'sdk-session-abc',
+            uuid: 'res-resume',
+            duration_ms: 1,
+            duration_api_ms: 1,
+            is_error: false,
+            num_turns: 2,
+            result: 'resumed',
+            stop_reason: 'tool_use',
+            total_cost_usd: 0.001,
+            usage: {},
+            modelUsage: {},
+            permission_denials: [],
+          } as any;
+        } as QueryFn),
+      ),
+    );
+
+    await startStage(RECOVERY_PROJECT_ID, { maxConcurrent: 2, resume: true });
+    await waitForStatus(RECOVERY_PROJECT_ID, (s) => s !== 'running');
+
+    expect(seenOptions.resume).toBe('sdk-session-abc');
+    expect(seenOptions.continue).toBeUndefined();
+
+    const state = await loadState(RECOVERY_PROJECT_ID);
+    expect(state?.currentStage).toBe('PLAN_REVIEW');
+
+    const history = await (await import('../src/orchestrator/orchestrator.js')).readHistory(RECOVERY_PROJECT_ID);
+    expect(history.some((h) => h.note?.includes('Resuming SDK session sdk-session-abc'))).toBe(true);
+  });
+
+  it('refuses to resume a stage that never recorded a session, rather than silently starting fresh', async () => {
+    const NO_SESSION_PROJECT_ID = 'test-no-session-app';
+    await fs.rm(paths.projectDir(NO_SESSION_PROJECT_ID), { recursive: true, force: true });
+
+    const { createProject } = await import('../src/projects/projectStore.js');
+    const { startLoop, startStage } = await import('../src/orchestrator/orchestrator.js');
+    await createProject({ name: 'Test No Session App', description: 'Resume-guard test.' });
+    await startLoop(NO_SESSION_PROJECT_ID, { title: 'idea', ideaMarkdown: 'An idea.' });
+
+    await expect(
+      startStage(NO_SESSION_PROJECT_ID, { maxConcurrent: 2, resume: true }),
+    ).rejects.toThrow(/No recorded SDK session for loop-0001\/PLANNING/);
+
+    // ...and the refusal left the stage untouched, still startable fresh.
+    expect((await loadState(NO_SESSION_PROJECT_ID))?.currentStatus).toBe('pending');
+
+    await fs.rm(paths.projectDir(NO_SESSION_PROJECT_ID), { recursive: true, force: true });
+  });
 });

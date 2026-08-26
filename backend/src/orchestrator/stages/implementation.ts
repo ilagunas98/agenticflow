@@ -10,16 +10,25 @@ import {
 import { currentSha, diffSince } from '../../git/gitClient.js';
 import * as paths from '../../projects/paths.js';
 import { getProject } from '../../projects/projectStore.js';
-import { eventBus } from '../../events/bus.js';
 import { logger } from '../../utils/logger.js';
-import type { StageHandler, StageRunContext } from '../orchestrator.js';
+import type { StageHandler, StageRunContext, StageRunResult } from '../orchestrator.js';
+import { publishCost, resumeOptions, runSuffix, streamToEventBus } from './stageSupport.js';
 
 const IMPLEMENTATION_TOOLS = ['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob', 'Agent'];
+
+async function pathExists(p: string): Promise<boolean> {
+  try {
+    await fs.access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export class ImplementationStageHandler implements StageHandler {
   constructor(private readonly client: ClaudeClient = claudeClient) {}
 
-  async run(ctx: StageRunContext): Promise<{ summary: string }> {
+  async run(ctx: StageRunContext): Promise<StageRunResult> {
     const project = await getProject(ctx.projectId);
     const { systemPromptAppend, userPrompt } = await assembleImplementationContext(project, ctx.loopId, {
       rejectionNotes: ctx.rejectionNotes,
@@ -30,10 +39,18 @@ export class ImplementationStageHandler implements StageHandler {
 
     // Captured so a rejection can hard-reset code/ back to exactly this point
     // (right after the approved agent team was promoted) rather than guessing
-    // "the commit before this one".
-    const preStageSha = await currentSha(cwd);
+    // "the commit before this one". On a resume, the sha from the interrupted
+    // run is kept — the resumed session continues on top of whatever it already
+    // did, so the pre-stage point is still the original one.
+    const preStageShaPath = paths.implementationPreStageShaPath(ctx.projectId, ctx.loopId);
     await fs.mkdir(paths.implementationDir(ctx.projectId, ctx.loopId), { recursive: true });
-    await fs.writeFile(paths.implementationPreStageShaPath(ctx.projectId, ctx.loopId), preStageSha, 'utf8');
+    let preStageSha: string;
+    if (ctx.resumeSessionId && (await pathExists(preStageShaPath))) {
+      preStageSha = (await fs.readFile(preStageShaPath, 'utf8')).trim();
+    } else {
+      preStageSha = await currentSha(cwd);
+      await fs.writeFile(preStageShaPath, preStageSha, 'utf8');
+    }
 
     const result = await this.client.run({
       prompt: userPrompt,
@@ -53,30 +70,9 @@ export class ImplementationStageHandler implements StageHandler {
         // Relies on the Agent SDK's normal filesystem-based subagent discovery of
         // code/.claude/agents/*.md (populated by promotion) — deliberately NOT passing
         // a programmatic `agents` option here.
+        ...resumeOptions(ctx),
       },
-      onMessage: (message) => {
-        if (message.type === 'assistant') {
-          for (const block of message.message.content) {
-            if (block.type === 'text') {
-              eventBus.publish({
-                type: 'text',
-                projectId: ctx.projectId,
-                loopId: ctx.loopId,
-                stage: ctx.stage,
-                data: { text: block.text },
-              });
-            } else if (block.type === 'tool_use') {
-              eventBus.publish({
-                type: 'tool_use',
-                projectId: ctx.projectId,
-                loopId: ctx.loopId,
-                stage: ctx.stage,
-                data: { name: block.name, input: block.input },
-              });
-            }
-          }
-        }
-      },
+      onMessage: streamToEventBus(ctx),
     });
 
     await recordSession(ctx.projectId, ctx.loopId, ctx.stage, result.sessionId, cwd);
@@ -86,20 +82,17 @@ export class ImplementationStageHandler implements StageHandler {
     const diff = await diffSince(cwd, preStageSha, ['.claude/agents']);
     await fs.writeFile(paths.implementationChangesDiffPath(ctx.projectId, ctx.loopId), diff, 'utf8');
 
-    eventBus.publish({
-      type: 'cost',
-      projectId: ctx.projectId,
-      loopId: ctx.loopId,
-      stage: ctx.stage,
-      data: { costUsd: result.costUsd, numTurns: result.numTurns },
-    });
+    publishCost(ctx, result);
     logger.info(
       { projectId: ctx.projectId, loopId: ctx.loopId, costUsd: result.costUsd, diffBytes: diff.length },
       'implementation stage finished',
     );
 
     return {
-      summary: `Implementation completed after ${result.numTurns} turn(s), $${result.costUsd.toFixed(4)}. Diff captured (${diff.length} bytes).`,
+      summary:
+        `Implementation completed ${runSuffix(result, Boolean(ctx.resumeSessionId))} ` +
+        `Diff captured (${diff.length} bytes).`,
+      costUsd: result.costUsd,
     };
   }
 }

@@ -40,7 +40,7 @@ export const historyEntrySchema = z.object({
 export type HistoryEntry = z.infer<typeof historyEntrySchema>;
 
 export const ideationSourceSchema = z.enum(['human', 'suggestion']);
-export const ideationStatusSchema = z.enum(['pending', 'consumed']);
+export const ideationStatusSchema = z.enum(['pending', 'consumed', 'archived']);
 
 export const ideationFrontmatterSchema = z.object({
   id: z.string(),
@@ -48,8 +48,31 @@ export const ideationFrontmatterSchema = z.object({
   status: ideationStatusSchema,
   createdAt: z.string(),
   title: z.string(),
+  /** Set when this entry is consumed to start a loop. */
+  consumedAt: z.string().optional(),
+  loopId: z.string().optional(),
+  /** For `source: suggestion` — the commit range the repo scan derived this from. */
+  fromCommits: z.array(z.string()).optional(),
 });
 export type IdeationFrontmatter = z.infer<typeof ideationFrontmatterSchema>;
+
+/** An ideation entry as served by the API: frontmatter + body + its on-disk filename. */
+export const ideationEntrySchema = ideationFrontmatterSchema.extend({
+  fileName: z.string(),
+  body: z.string(),
+});
+export type IdeationEntry = z.infer<typeof ideationEntrySchema>;
+
+export const suggestionSchema = z.object({
+  title: z.string().min(1),
+  body: z.string().min(1),
+  rationale: z.string().min(1),
+});
+
+export const suggestionsSubmissionSchema = z.object({
+  suggestions: z.array(suggestionSchema).default([]),
+});
+export type SuggestionsSubmission = z.infer<typeof suggestionsSubmissionSchema>;
 
 export const planSubmissionSchema = z.object({
   markdown: z.string().min(1),

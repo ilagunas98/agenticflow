@@ -16,6 +16,14 @@ const envSchema = z.object({
   IMPLEMENTATION_MAX_BUDGET_USD: z.coerce.number().positive().default(15),
   BUGFIX_MAX_TURNS: z.coerce.number().int().positive().default(60),
   BUGFIX_MAX_BUDGET_USD: z.coerce.number().positive().default(8),
+  // Repo-watcher / suggestion generator: speculative, read-only, runs after every
+  // Implementation and Bug Fix stage — hence a small model and a tight turn cap.
+  SUGGESTIONS_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  SUGGESTIONS_MODEL: z.string().default('claude-haiku-4-5-20251001'),
+  SUGGESTIONS_MAX_TURNS: z.coerce.number().int().positive().default(12),
 });
 
 const parsed = envSchema.parse(process.env);
@@ -38,6 +46,9 @@ export const config = {
     },
     BUGFIX: { maxTurns: parsed.BUGFIX_MAX_TURNS, maxBudgetUsd: parsed.BUGFIX_MAX_BUDGET_USD },
   },
+  suggestionsEnabled: parsed.SUGGESTIONS_ENABLED,
+  suggestionsModel: parsed.SUGGESTIONS_MODEL,
+  suggestionsMaxTurns: parsed.SUGGESTIONS_MAX_TURNS,
 } as const;
 
 export type AppConfig = typeof config;

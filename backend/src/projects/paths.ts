@@ -26,6 +26,11 @@ export function historyJsonlPath(projectId: string): string {
   return path.join(pipelineDir(projectId), 'history.jsonl');
 }
 
+/** Per-{loop, stage} accumulated Claude spend, used to enforce the per-stage budget caps. */
+export function spendJsonPath(projectId: string): string {
+  return path.join(pipelineDir(projectId), 'spend.json');
+}
+
 export function ideationDir(projectId: string): string {
   return path.join(projectDir(projectId), 'ideation');
 }
@@ -40,6 +45,11 @@ export function loopDir(projectId: string, loopId: string): string {
 
 export function loopIdeaPath(projectId: string, loopId: string): string {
   return path.join(loopDir(projectId, loopId), 'idea.md');
+}
+
+/** Written by loopLifecycle.finalizeLoop when a loop closes out after BUGFIX. */
+export function loopSummaryPath(projectId: string, loopId: string): string {
+  return path.join(loopDir(projectId, loopId), 'loop.json');
 }
 
 export function planDir(projectId: string, loopId: string): string {

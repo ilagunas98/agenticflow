@@ -1,18 +1,28 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
+import { config } from '../config.js';
+import { getSession } from '../claude/sessionIndex.js';
+import { getSpend, recordSpend } from '../claude/spendLedger.js';
 import { eventBus } from '../events/bus.js';
 import { hardResetTo } from '../git/gitClient.js';
 import * as paths from '../projects/paths.js';
-import { getProject, saveProject } from '../projects/projectStore.js';
 import {
-  type HistoryEntry,
-  historyEntrySchema,
   type PipelineState,
-  pipelineStateSchema,
   type ReviewDecision,
 } from '../projects/schemas.js';
-import { loopDirName } from '../utils/ids.js';
 import { logger } from '../utils/logger.js';
+import { readFrontmatterDoc, writeFrontmatterDoc } from '../utils/markdown.js';
+import { triggerSuggestionScan } from '../watcher/suggestionGenerator.js';
 import { promoteAgentTeam, PromotionError } from './agentTeamPromotion.js';
+import { finalizeLoop } from './loopLifecycle.js';
+import {
+  appendHistory,
+  loadState,
+  pathExists,
+  readHistory,
+  rebuildStateFromHistory,
+  saveState,
+} from './pipelineStore.js';
 import {
   canTransition,
   isClaudeStage,
@@ -21,6 +31,12 @@ import {
   REVIEW_GATES,
   type Stage,
 } from './stateMachine.js';
+
+// Persistence lives in pipelineStore.ts (so loopLifecycle can share it without a
+// circular import); these stay exported from here since that is where the rest of
+// the app has always imported them from.
+export { loadState, readHistory, rebuildStateFromHistory };
+export { canStartLoop, startLoop, type StartLoopInput } from './loopLifecycle.js';
 
 export class OrchestratorError extends Error {
   constructor(
@@ -38,10 +54,21 @@ export interface StageRunContext {
   stage: Stage;
   /** Reviewer notes from a prior rejection of this same stage, if any. */
   rejectionNotes?: string;
+  /**
+   * When resuming an interrupted run, the SDK session id to continue. Handlers
+   * pass this as `resume: <id>` — never `continue: true`, which resolves
+   * ambiguously across the loops/stages that share the same `cwd`.
+   */
+  resumeSessionId?: string;
+}
+
+export interface StageRunResult {
+  summary: string;
+  costUsd?: number;
 }
 
 export interface StageHandler {
-  run(ctx: StageRunContext): Promise<{ summary: string }>;
+  run(ctx: StageRunContext): Promise<StageRunResult>;
 }
 
 const stageHandlers = new Map<Stage, StageHandler>();
@@ -68,64 +95,6 @@ function releaseRunSlot(): void {
   activeRuns -= 1;
   const next = waitQueue.shift();
   if (next) next();
-}
-
-async function pathExists(p: string): Promise<boolean> {
-  try {
-    await fs.access(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function loadState(projectId: string): Promise<PipelineState | null> {
-  const p = paths.stateJsonPath(projectId);
-  if (!(await pathExists(p))) return null;
-  const raw = await fs.readFile(p, 'utf8');
-  return pipelineStateSchema.parse(JSON.parse(raw));
-}
-
-async function saveState(state: PipelineState): Promise<void> {
-  await fs.writeFile(paths.stateJsonPath(state.projectId), JSON.stringify(state, null, 2), 'utf8');
-}
-
-async function appendHistory(
-  projectId: string,
-  entry: Omit<HistoryEntry, 'ts'>,
-): Promise<void> {
-  const full: HistoryEntry = historyEntrySchema.parse({ ...entry, ts: new Date().toISOString() });
-  await fs.appendFile(paths.historyJsonlPath(projectId), `${JSON.stringify(full)}\n`, 'utf8');
-}
-
-export async function readHistory(projectId: string): Promise<HistoryEntry[]> {
-  const p = paths.historyJsonlPath(projectId);
-  if (!(await pathExists(p))) return [];
-  const raw = await fs.readFile(p, 'utf8');
-  return raw
-    .split('\n')
-    .filter((line) => line.trim().length > 0)
-    .map((line) => historyEntrySchema.parse(JSON.parse(line)));
-}
-
-/**
- * Rebuilds state.json from history.jsonl's last entry. Used for recovery
- * when state.json is missing or suspected stale, since history is the
- * source of truth.
- */
-export async function rebuildStateFromHistory(projectId: string): Promise<PipelineState | null> {
-  const history = await readHistory(projectId);
-  const last = history.at(-1);
-  if (!last) return null;
-  const state: PipelineState = {
-    projectId,
-    currentLoopId: last.loopId,
-    currentStage: last.toStage,
-    currentStatus: last.status,
-    updatedAt: last.ts,
-  };
-  await saveState(state);
-  return state;
 }
 
 /**
@@ -159,90 +128,41 @@ export async function recoverAll(projectIds: string[]): Promise<void> {
   }
 }
 
-export interface StartLoopInput {
-  title: string;
-  ideaMarkdown: string;
-}
-
-/**
- * Consumes an idea (written directly as a human-authored ideation entry) and
- * starts a new loop at PLANNING(pending). Full ideation-entry picking/promotion
- * UI is a later phase; this covers the minimal "human supplies today's idea"
- * path needed to exercise the pipeline end-to-end.
- */
-export async function startLoop(projectId: string, input: StartLoopInput): Promise<PipelineState> {
-  const project = await getProject(projectId);
-  const existing = await loadState(projectId);
-  if (existing && existing.currentStatus !== 'completed' && project.currentLoop > 0) {
-    throw new OrchestratorError(
-      `Project ${projectId} already has an active loop (${existing.currentLoopId}, stage ${existing.currentStage}/${existing.currentStatus}). Finish or abandon it before starting another.`,
-    );
-  }
-
-  const loopNumber = project.currentLoop + 1;
-  const loopId = loopDirName(loopNumber);
-  const ideaSlug = input.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  const ideationSeq = loopNumber;
-  const ideationFileName = `${String(ideationSeq).padStart(4, '0')}-${ideaSlug || 'idea'}.md`;
-
-  await fs.mkdir(paths.loopDir(projectId, loopId), { recursive: true });
-
-  const frontmatterDoc = [
-    '---',
-    `id: idea-${ideationSeq}`,
-    'source: human',
-    'status: consumed',
-    `createdAt: ${new Date().toISOString()}`,
-    `title: ${JSON.stringify(input.title)}`,
-    '---',
-    '',
-    input.ideaMarkdown.trim(),
-    '',
-  ].join('\n');
-
-  await fs.writeFile(
-    `${paths.ideationDir(projectId)}/${ideationFileName}`,
-    frontmatterDoc,
-    'utf8',
-  );
-  await fs.writeFile(paths.loopIdeaPath(projectId, loopId), frontmatterDoc, 'utf8');
-
-  const state: PipelineState = {
-    projectId,
-    currentLoopId: loopId,
-    currentStage: 'PLANNING',
-    currentStatus: 'pending',
-    updatedAt: new Date().toISOString(),
-  };
-  await saveState(state);
-  await appendHistory(projectId, {
-    loopId,
-    fromStage: 'IDEATION',
-    toStage: 'PLANNING',
-    status: 'pending',
-    actor: 'human',
-    note: `Loop started from idea "${input.title}"`,
-  });
-
-  project.currentLoop = loopNumber;
-  project.currentStage = 'PLANNING';
-  await saveProject(project);
-
-  return state;
-}
-
 export interface StartStageOptions {
   maxConcurrent: number;
+  /**
+   * Continue the stage's previous SDK session instead of starting fresh. Only
+   * meaningful for a `failed`/`failed_interrupted` stage that got far enough to
+   * record a session id.
+   */
+  resume?: boolean;
+}
+
+export interface ResumableInfo {
+  resumable: boolean;
+  sdkSessionId?: string;
+  reason?: string;
+}
+
+/** What the GUI's Resume button needs to know before offering itself. */
+export async function getResumableInfo(projectId: string): Promise<ResumableInfo> {
+  const state = await loadState(projectId);
+  if (!state) return { resumable: false, reason: 'No active loop.' };
+  if (state.currentStatus !== 'failed' && state.currentStatus !== 'failed_interrupted') {
+    return { resumable: false, reason: `Stage status is ${state.currentStatus}, not a failed state.` };
+  }
+  const session = await getSession(projectId, state.currentLoopId, state.currentStage);
+  if (!session) {
+    return { resumable: false, reason: 'No recorded SDK session for this stage; start it fresh instead.' };
+  }
+  return { resumable: true, sdkSessionId: session.sdkSessionId };
 }
 
 /**
- * Starts the current pending/rejected/failed_interrupted Claude stage. If a
- * real handler is registered (Planning, in this phase) it runs for real,
- * asynchronously, and calls back into completeStage/failStage on the SDK's
- * message stream. If no handler is registered yet, the stage transitions to
- * `running` and stays there for a human/test to resolve via
- * `completeStageStub` — this proves the state-machine plumbing for stages
- * that aren't wired to Claude yet.
+ * Starts the current startable Claude stage. The registered handler runs
+ * asynchronously and calls back into completeStage/failStage. If no handler is
+ * registered for the stage, it transitions to `running` and stays there for a
+ * test to resolve via `completeStageStub`.
  */
 export async function startStage(
   projectId: string,
@@ -261,6 +181,19 @@ export async function startStage(
     );
   }
 
+  await assertWithinBudget(projectId, state.currentLoopId, state.currentStage);
+
+  let resumeSessionId: string | undefined;
+  if (opts.resume) {
+    const session = await getSession(projectId, state.currentLoopId, state.currentStage);
+    if (!session) {
+      throw new OrchestratorError(
+        `No recorded SDK session for ${state.currentLoopId}/${state.currentStage}; start it fresh instead of resuming.`,
+      );
+    }
+    resumeSessionId = session.sdkSessionId;
+  }
+
   const rejectionNotes = await readRejectionNotes(projectId, state.currentLoopId, state.currentStage);
 
   const running: PipelineState = {
@@ -276,9 +209,19 @@ export async function startStage(
     toStage: state.currentStage,
     status: 'running',
     actor: 'system',
-    note: rejectionNotes ? 'Retrying after rejection' : undefined,
+    note: resumeSessionId
+      ? `Resuming SDK session ${resumeSessionId}`
+      : rejectionNotes
+        ? 'Retrying after rejection'
+        : undefined,
   });
-  eventBus.publish({ type: 'stage_started', projectId, loopId: state.currentLoopId, stage: state.currentStage });
+  eventBus.publish({
+    type: 'stage_started',
+    projectId,
+    loopId: state.currentLoopId,
+    stage: state.currentStage,
+    data: { resumed: Boolean(resumeSessionId) },
+  });
 
   const handler = stageHandlers.get(state.currentStage);
   if (!handler) {
@@ -289,15 +232,15 @@ export async function startStage(
     return running;
   }
 
+  const stage = state.currentStage;
+  const loopId = state.currentLoopId;
   const release = await acquireRunSlot(opts.maxConcurrent);
   void (async () => {
     try {
-      const result = await handler.run({
-        projectId,
-        loopId: state.currentLoopId,
-        stage: state.currentStage,
-        rejectionNotes,
-      });
+      const result = await handler.run({ projectId, loopId, stage, rejectionNotes, resumeSessionId });
+      if (result.costUsd !== undefined) {
+        await noteSpend(projectId, loopId, stage, result.costUsd);
+      }
       await completeStage(projectId, result.summary);
     } catch (err) {
       await failStage(projectId, err instanceof Error ? err.message : String(err));
@@ -307,6 +250,48 @@ export async function startStage(
   })();
 
   return running;
+}
+
+const STAGE_BUDGET_KEYS: Partial<Record<Stage, keyof typeof config.stageBudgets>> = {
+  PLANNING: 'PLANNING',
+  AGENT_DESIGN: 'AGENT_DESIGN',
+  IMPLEMENTATION: 'IMPLEMENTATION',
+  BUGFIX: 'BUGFIX',
+};
+
+/**
+ * Refuses to start a stage whose accumulated spend for this loop already blew
+ * past its cap. `maxTurns` bounds a single invocation; this bounds the retry
+ * cycle, which is the way a rejected-and-redone stage actually runs up a bill.
+ */
+async function assertWithinBudget(projectId: string, loopId: string, stage: Stage): Promise<void> {
+  const budgetKey = STAGE_BUDGET_KEYS[stage];
+  if (!budgetKey) return;
+  const { maxBudgetUsd } = config.stageBudgets[budgetKey];
+  const spent = await getSpend(projectId, loopId, stage);
+  if (spent.costUsd >= maxBudgetUsd) {
+    throw new OrchestratorError(
+      `${stage} has already used $${spent.costUsd.toFixed(2)} of its $${maxBudgetUsd.toFixed(2)} budget for ` +
+        `${loopId} across ${spent.runs} run(s). Raise ${budgetKey}_MAX_BUDGET_USD or start a new loop.`,
+    );
+  }
+}
+
+async function noteSpend(projectId: string, loopId: string, stage: Stage, costUsd: number): Promise<void> {
+  const record = await recordSpend(projectId, loopId, stage, costUsd);
+  const budgetKey = STAGE_BUDGET_KEYS[stage];
+  if (!budgetKey) return;
+  const { maxBudgetUsd } = config.stageBudgets[budgetKey];
+  if (record.costUsd >= maxBudgetUsd) {
+    eventBus.publish({
+      type: 'budget_exceeded',
+      projectId,
+      loopId,
+      stage,
+      data: { spentUsd: record.costUsd, maxBudgetUsd, runs: record.runs },
+    });
+    logger.warn({ projectId, loopId, stage, spentUsd: record.costUsd, maxBudgetUsd }, 'stage budget exhausted');
+  }
 }
 
 async function readRejectionNotes(
@@ -333,9 +318,11 @@ export async function completeStage(projectId: string, summary: string): Promise
     throw new OrchestratorError(`Stage ${state.currentStage} is not running; cannot complete.`);
   }
 
-  const next = NEXT_STAGE[state.currentStage];
-  const nextStage: Stage = next === 'LOOP_COMPLETE' ? 'IDEATION' : next;
-  const nextStatus = next === 'LOOP_COMPLETE' ? 'pending' : isReviewGate(nextStage) ? 'awaiting_review' : 'pending';
+  const completedStage = state.currentStage;
+  const next = NEXT_STAGE[completedStage];
+  const loopComplete = next === 'LOOP_COMPLETE';
+  const nextStage: Stage = loopComplete ? 'IDEATION' : next;
+  const nextStatus = loopComplete ? 'pending' : isReviewGate(nextStage) ? 'awaiting_review' : 'pending';
 
   const updated: PipelineState = {
     ...state,
@@ -347,17 +334,21 @@ export async function completeStage(projectId: string, summary: string): Promise
   await saveState(updated);
   await appendHistory(projectId, {
     loopId: state.currentLoopId,
-    fromStage: state.currentStage,
+    fromStage: completedStage,
     toStage: nextStage,
     status: nextStatus,
     actor: 'claude',
     note: summary,
   });
 
-  if (next === 'LOOP_COMPLETE') {
-    const project = await getProject(projectId);
-    project.currentStage = 'IDEATION';
-    await saveProject(project);
+  if (loopComplete) {
+    const loopSummary = await finalizeLoop(projectId, state.currentLoopId);
+    eventBus.publish({
+      type: 'loop_completed',
+      projectId,
+      loopId: state.currentLoopId,
+      data: loopSummary,
+    });
   }
 
   eventBus.publish({
@@ -367,6 +358,12 @@ export async function completeStage(projectId: string, summary: string): Promise
     stage: nextStage,
     data: { summary },
   });
+
+  // Both stages that actually change code feed the ideation inbox for the next
+  // loop. Fire-and-forget: speculative work must never stall the pipeline.
+  if (config.suggestionsEnabled && (completedStage === 'IMPLEMENTATION' || completedStage === 'BUGFIX')) {
+    triggerSuggestionScan(projectId);
+  }
 
   return updated;
 }
@@ -420,14 +417,6 @@ export interface ApplyReviewInput {
   rewindTo?: Stage;
 }
 
-// Only PLAN_REVIEW has a single-document "edited" artifact in the plain overwrite-with-content
-// sense. AGENT_DESIGN_REVIEW's artifact is multiple files (edited via a dedicated per-file
-// staging endpoint before approval — see api/routes/loops.ts) and IMPLEMENTATION_REVIEW's
-// artifact is a diff of real code, neither of which fits "replace this one file's text".
-const REVIEW_ARTIFACT_PATH: Partial<Record<Stage, (projectId: string, loopId: string) => string>> = {
-  PLAN_REVIEW: paths.planMdPath,
-};
-
 const REVIEW_JSON_PATH: Partial<Record<Stage, (projectId: string, loopId: string) => string>> = {
   PLAN_REVIEW: paths.planReviewPath,
   AGENT_DESIGN_REVIEW: paths.agentTeamReviewPath,
@@ -465,18 +454,16 @@ export async function applyReview(projectId: string, input: ApplyReviewInput): P
 
   const reviewJsonPathFn = REVIEW_JSON_PATH[gateStage];
   if (reviewJsonPathFn) {
-    await fs.writeFile(
-      reviewJsonPathFn(projectId, state.currentLoopId),
-      JSON.stringify(decision, null, 2),
-      'utf8',
-    );
+    // The stage's own directory is normally created by its submission tool, but a
+    // gate can be reached without that having happened (a stub completion, or a
+    // stage whose tool wrote elsewhere) — a review decision must still record.
+    const reviewJsonPath = reviewJsonPathFn(projectId, state.currentLoopId);
+    await fs.mkdir(path.dirname(reviewJsonPath), { recursive: true });
+    await fs.writeFile(reviewJsonPath, JSON.stringify(decision, null, 2), 'utf8');
   }
 
   if (input.status === 'edited' && input.editedContent !== undefined) {
-    const artifactPathFn = REVIEW_ARTIFACT_PATH[gateStage];
-    if (artifactPathFn) {
-      await fs.writeFile(artifactPathFn(projectId, state.currentLoopId), input.editedContent, 'utf8');
-    }
+    await applyEditedArtifact(projectId, state.currentLoopId, gateStage, input.editedContent);
   }
 
   let nextStage: Stage;
@@ -530,6 +517,39 @@ export async function applyReview(projectId: string, input: ApplyReviewInput): P
   });
 
   return updated;
+}
+
+/**
+ * Writes a reviewer's edited text back over the gate's artifact. Only PLAN_REVIEW
+ * has a single-document artifact in this plain replace-the-text sense:
+ * AGENT_DESIGN_REVIEW's artifact is a set of files (edited per-file via
+ * `PUT /loops/:loopId/agent-team/:name` before approval) and IMPLEMENTATION_REVIEW's
+ * is a diff of real code, neither of which fits "replace this one file's text".
+ *
+ * The reviewer edits the plan *body*; the frontmatter Planning submitted
+ * (summary/risks/openQuestions) is preserved rather than clobbered, since the
+ * review UI never showed it to them to edit in the first place.
+ */
+async function applyEditedArtifact(
+  projectId: string,
+  loopId: string,
+  gateStage: Stage,
+  editedContent: string,
+): Promise<void> {
+  if (gateStage !== 'PLAN_REVIEW') return;
+
+  const planPath = paths.planMdPath(projectId, loopId);
+  let frontmatter: Record<string, unknown> = {};
+  if (await pathExists(planPath)) {
+    frontmatter = readFrontmatterDoc<Record<string, unknown>>(await fs.readFile(planPath, 'utf8')).data;
+  }
+
+  // If the reviewer pasted back a doc that still has its own frontmatter, that
+  // wins — otherwise merge their body under the preserved original frontmatter.
+  const incoming = readFrontmatterDoc<Record<string, unknown>>(editedContent);
+  const merged = { ...frontmatter, ...incoming.data, editedByReviewerAt: new Date().toISOString() };
+
+  await fs.writeFile(planPath, writeFrontmatterDoc(merged, incoming.content), 'utf8');
 }
 
 /**

@@ -58,8 +58,15 @@ export function isClaudeStage(stage: Stage): boolean {
 /** Guard: can `action` be applied to a stage currently in `status`? */
 export function canTransition(status: StageStatus, action: 'start' | 'complete' | 'review'): boolean {
   switch (action) {
+    // `failed` is startable so a stage that errored (SDK error, budget, bad
+    // submission) can simply be retried from the GUI, fresh or resumed.
     case 'start':
-      return status === 'pending' || status === 'rejected' || status === 'failed_interrupted';
+      return (
+        status === 'pending' ||
+        status === 'rejected' ||
+        status === 'failed' ||
+        status === 'failed_interrupted'
+      );
     case 'complete':
       return status === 'running';
     case 'review':
