@@ -71,6 +71,10 @@ export async function createProject(input: {
 
   const git = simpleGit(paths.codeDir(id));
   await git.init();
+  // Set a repo-local identity so commits work even when the host has no
+  // global git user configured (e.g. a fresh server deployment).
+  await git.addConfig('user.name', 'Claude Project Pipeline');
+  await git.addConfig('user.email', 'pipeline@localhost');
   logger.info({ projectId: id }, 'project created');
   return project;
 }
