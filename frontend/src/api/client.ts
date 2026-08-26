@@ -13,7 +13,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     throw new Error(`${init?.method ?? 'GET'} ${path} failed: ${res.status} ${await res.text()}`);
   }
-  return res.json() as Promise<T>;
+  const contentType = res.headers.get('content-type') ?? '';
+  if (contentType.includes('application/json')) return res.json() as Promise<T>;
+  return res.text() as unknown as Promise<T>;
+}
+
+export function sseUrl(path: string): string {
+  const url = new URL(`${BASE_URL}${path}`);
+  if (AUTH_TOKEN) url.searchParams.set('token', AUTH_TOKEN);
+  return url.toString();
 }
 
 export interface Project {
@@ -26,7 +34,150 @@ export interface Project {
   currentStage: string;
 }
 
+export const STAGES = [
+  'IDEATION',
+  'PLANNING',
+  'PLAN_REVIEW',
+  'AGENT_DESIGN',
+  'AGENT_DESIGN_REVIEW',
+  'IMPLEMENTATION',
+  'IMPLEMENTATION_REVIEW',
+  'BUGFIX',
+] as const;
+export type Stage = (typeof STAGES)[number];
+
+export type StageStatus =
+  | 'pending'
+  | 'running'
+  | 'awaiting_review'
+  | 'approved'
+  | 'edited'
+  | 'rejected'
+  | 'failed'
+  | 'failed_interrupted'
+  | 'completed';
+
+export interface PipelineState {
+  projectId: string;
+  currentLoopId: string;
+  currentStage: Stage;
+  currentStatus: StageStatus;
+  activeSdkSessionRef?: { loopId: string; stage: Stage };
+  updatedAt: string;
+}
+
+export interface HistoryEntry {
+  ts: string;
+  loopId: string;
+  fromStage: Stage | null;
+  toStage: Stage;
+  status: StageStatus;
+  actor: 'system' | 'human' | 'claude';
+  note?: string;
+}
+
+export interface StateAndHistory {
+  state: PipelineState | null;
+  history: HistoryEntry[];
+}
+
+export interface PlanArtifact {
+  frontmatter: { summary?: string; risks?: string[]; openQuestions?: string[] } & Record<string, unknown>;
+  markdown: string;
+}
+
+export interface AgentTeamMember {
+  name: string;
+  description: string;
+  systemPrompt: string;
+  tools?: string[];
+  model?: string;
+  maxTurns?: number;
+  permissionMode?: string;
+  rationale: string;
+}
+
+export interface AgentTeamArtifact {
+  orchestrationNotes: string;
+  agents: AgentTeamMember[];
+}
+
+export interface ImplementationCompletion {
+  summary: string;
+  knownIssues: string[];
+  filesTouched: string[];
+}
+
+export interface BugfixReportArtifact {
+  frontmatter: { learningsCount?: number } & Record<string, unknown>;
+  markdown: string;
+}
+
+export interface KnowledgeEntry {
+  id: string;
+  loopId: string;
+  category: string;
+  title: string;
+  body: string;
+  tags: string[];
+  createdAt: string;
+}
+
+export type ReviewStatus = 'approved' | 'edited' | 'rejected';
+
+export interface ReviewInput {
+  status: ReviewStatus;
+  editedContent?: string;
+  notes?: string;
+  rewindTo?: Stage;
+}
+
 export const api = {
   health: () => request<{ status: string }>('/health'),
+
   listProjects: () => request<Project[]>('/api/projects'),
+  getProject: (id: string) => request<Project>(`/api/projects/${id}`),
+  createProject: (input: { name: string; description: string; techStack?: string }) =>
+    request<Project>('/api/projects', { method: 'POST', body: JSON.stringify(input) }),
+
+  getState: (id: string) => request<StateAndHistory>(`/api/projects/${id}/state`),
+  startLoop: (id: string, input: { title: string; ideaMarkdown: string }) =>
+    request<PipelineState>(`/api/projects/${id}/loops`, { method: 'POST', body: JSON.stringify(input) }),
+  startStage: (id: string) => request<PipelineState>(`/api/projects/${id}/stage/start`, { method: 'POST' }),
+  completeStageStub: (id: string, summary: string) =>
+    request<PipelineState>(`/api/projects/${id}/stage/complete-stub`, {
+      method: 'POST',
+      body: JSON.stringify({ summary }),
+    }),
+  review: (id: string, input: ReviewInput) =>
+    request<PipelineState>(`/api/projects/${id}/stage/review`, { method: 'POST', body: JSON.stringify(input) }),
+
+  getPlan: (id: string, loopId: string) => request<PlanArtifact>(`/api/projects/${id}/loops/${loopId}/plan`),
+  getAgentTeam: (id: string, loopId: string) =>
+    request<AgentTeamArtifact>(`/api/projects/${id}/loops/${loopId}/agent-team`),
+  updateAgentTeamMember: (
+    id: string,
+    loopId: string,
+    name: string,
+    input: Omit<AgentTeamMember, 'name'>,
+  ) =>
+    request<AgentTeamMember>(`/api/projects/${id}/loops/${loopId}/agent-team/${name}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  getImplementationDiff: (id: string, loopId: string) =>
+    request<string>(`/api/projects/${id}/loops/${loopId}/implementation/diff`),
+  getImplementationCompletion: (id: string, loopId: string) =>
+    request<ImplementationCompletion>(`/api/projects/${id}/loops/${loopId}/implementation/completion`),
+  getBugfixReport: (id: string, loopId: string) =>
+    request<BugfixReportArtifact>(`/api/projects/${id}/loops/${loopId}/bugfix/report`),
+
+  getKnowledge: (id: string, filter?: { category?: string; tag?: string }) => {
+    const params = new URLSearchParams();
+    if (filter?.category) params.set('category', filter.category);
+    if (filter?.tag) params.set('tag', filter.tag);
+    const qs = params.toString();
+    return request<KnowledgeEntry[]>(`/api/projects/${id}/knowledge${qs ? `?${qs}` : ''}`);
+  },
+  getKnowledgeIndex: (id: string) => request<string>(`/api/projects/${id}/knowledge/index`),
 };
