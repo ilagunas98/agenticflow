@@ -3,7 +3,7 @@ import path from 'node:path';
 import { config } from '../config.js';
 import { eventBus } from '../events/bus.js';
 import { gitClient, isClean } from '../git/gitClient.js';
-import { remoteGit, scrubSecrets } from '../git/remoteClient.js';
+import { type RemoteTarget, runRemoteGit, scrubSecrets } from '../git/remoteClient.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -83,11 +83,13 @@ export async function syncMirror(opts: MirrorSyncOptions): Promise<MirrorSyncRes
   }
 
   const trackingRef = `refs/remotes/${remoteName}/${branch}`;
-  // Reuse the hardened, non-interactive git from remoteClient so a mirror sync
-  // can never block on a credential prompt or hang on an unreachable host.
-  await remoteGit(repoPath, opts.tokenEnvVar).raw([
+  // Goes through remoteClient so the credentialed URL is built in memory there
+  // (never rebuilt here, never written to .git/config) and the call is
+  // wall-clock bounded and non-interactive like every other remote call.
+  const target: RemoteTarget = { url, remoteName, branch, tokenEnvVar: opts.tokenEnvVar };
+  await runRemoteGit(repoPath, target, (resolved) => [
     'fetch',
-    url,
+    resolved,
     `+refs/heads/${branch}:${trackingRef}`,
   ]);
 
@@ -124,7 +126,7 @@ export async function syncMirror(opts: MirrorSyncOptions): Promise<MirrorSyncRes
     return { pulled: true, pushed: false, head };
   }
 
-  await remoteGit(repoPath, opts.tokenEnvVar).raw(['push', url, `HEAD:refs/heads/${branch}`]);
+  await runRemoteGit(repoPath, target, (resolved) => ['push', resolved, `HEAD:refs/heads/${branch}`]);
   logger.info({ repoPath, branch, head: localHead, commits: aheadCount }, 'mirror sync: pushed');
   return { pulled: false, pushed: true, head: localHead };
 }

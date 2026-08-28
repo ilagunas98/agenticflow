@@ -379,6 +379,36 @@ function resolveTarget(remoteName: string, cfg: RemoteTarget): string {
   return needsCredentialedTarget(cfg) ? buildCredentialedUrl(cfg.url, cfg.tokenEnvVar as string) : remoteName;
 }
 
+/**
+ * Runs one network-touching git invocation against `cfg`'s remote, with the
+ * credentialed URL built in memory when a token applies, under the same
+ * wall-clock timeout every other remote call here uses. `buildArgs` receives
+ * the resolved target so the caller can place it wherever its argv needs it.
+ *
+ * Exists so callers outside this module (orchestrator/mirrorSync.ts) can reach
+ * a remote without rebuilding credential handling themselves — that logic must
+ * live in exactly one place, and this is it. Errors are classified and scrubbed
+ * exactly as `pushToRemote` does.
+ */
+export async function runRemoteGit(
+  cwd: string,
+  cfg: RemoteTarget,
+  buildArgs: (target: string) => string[],
+): Promise<string> {
+  validateRemoteUrl(cfg.url, { tokenEnvVar: cfg.tokenEnvVar });
+  const target = needsCredentialedTarget(cfg) ? buildCredentialedUrl(cfg.url, cfg.tokenEnvVar as string) : cfg.url;
+  try {
+    return await withHardTimeout(
+      (signal) => remoteGit(cwd, cfg.tokenEnvVar, signal).raw(buildArgs(target)),
+      config.gitPushTimeoutMs,
+    );
+  } catch (err) {
+    if (err instanceof RemoteError) throw err; // already classified (wall-clock timeout)
+    const rawMessage = extractErrorMessage(err);
+    throw new RemoteError(scrubSecrets(rawMessage, cfg.tokenEnvVar), classifyGitError(rawMessage));
+  }
+}
+
 /** `rev-parse --abbrev-ref HEAD`; `undefined` for an unborn HEAD (no commits yet). */
 export async function currentBranch(cwd: string): Promise<string | undefined> {
   try {
