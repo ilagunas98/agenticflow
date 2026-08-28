@@ -8,6 +8,7 @@ import { eventsRoutes } from './routes/events.js';
 import { loopsRoutes } from './routes/loops.js';
 import { knowledgeRoutes } from './routes/knowledge.js';
 import { ideationRoutes } from './routes/ideation.js';
+import { remoteRoutes } from './routes/remote.js';
 
 export async function buildServer(): Promise<FastifyInstance> {
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test' });
@@ -39,6 +40,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await app.register(loopsRoutes, { prefix: '/api/projects' });
   await app.register(knowledgeRoutes, { prefix: '/api/projects' });
   await app.register(ideationRoutes, { prefix: '/api/projects' });
+  await app.register(remoteRoutes, { prefix: '/api/projects' });
 
   return app;
 }

@@ -1,9 +1,10 @@
 import fs from 'node:fs/promises';
 import simpleGit from 'simple-git';
+import { scrubSecrets, validateRemoteUrl } from '../git/remoteClient.js';
 import { slugify } from '../utils/ids.js';
 import { logger } from '../utils/logger.js';
 import * as paths from './paths.js';
-import { type Project, projectSchema } from './schemas.js';
+import { type GitRemoteConfig, gitRemoteConfigSchema, type Project, projectSchema } from './schemas.js';
 
 export class ProjectNotFoundError extends Error {
   constructor(projectId: string) {
@@ -16,6 +17,13 @@ export class ProjectAlreadyExistsError extends Error {
   constructor(projectId: string) {
     super(`Project already exists: ${projectId}`);
     this.name = 'ProjectAlreadyExistsError';
+  }
+}
+
+export class ProjectRemoteNotConfiguredError extends Error {
+  constructor(projectId: string) {
+    super(`Project has no remote configured: ${projectId}`);
+    this.name = 'ProjectRemoteNotConfiguredError';
   }
 }
 
@@ -32,6 +40,22 @@ export async function createProject(input: {
   name: string;
   description: string;
   techStack?: string;
+  /**
+   * Optional remote to attach once `code/` exists. Deliberately NOT applied
+   * here: `git init` (below) must complete first, and attaching goes through
+   * git/remoteClient.ts's validateRemoteUrl + verifyRemote/adoptRemote, then
+   * `setProjectRemote`. This field only exists so a single `POST /projects`
+   * payload can carry both — the route layer reads it back off its own input
+   * and calls those helpers itself after `createProject` resolves; it is
+   * ignored here and never lands in the written `project.json`.
+   */
+  remote?: {
+    url: string;
+    branch?: string;
+    remoteName?: string;
+    autoPush?: boolean;
+    tokenEnvVar?: string;
+  };
 }): Promise<Project> {
   const id = slugify(input.name);
   if (await pathExists(paths.projectDir(id))) {
@@ -89,6 +113,60 @@ export async function getProject(projectId: string): Promise<Project> {
 
 export async function saveProject(project: Project): Promise<void> {
   await fs.writeFile(paths.projectJsonPath(project.id), JSON.stringify(project, null, 2), 'utf8');
+}
+
+// --- Remote config mutators ---
+// Each re-reads project.json immediately before writing it back, rather than
+// mutating a `Project` the caller may have fetched earlier, so an unrelated
+// concurrent write (e.g. currentStage advancing) isn't clobbered by a stale
+// copy. This is a best-effort narrowing of the race, not a lock.
+
+export async function setProjectRemote(
+  projectId: string,
+  remote: GitRemoteConfig,
+): Promise<Project> {
+  // Enforce the schema (incl. the remoteName/branch argv-safe charset) and
+  // the credential-free-URL invariant here, at the single point every
+  // caller must funnel through to persist a remote — never trust a caller
+  // to have validated first. `getProject`'s own `projectSchema.parse` would
+  // catch a bad shape on next *read*, but that's too late: this is the
+  // write path, and a bad/credentialed URL must never touch disk at all.
+  const validated = gitRemoteConfigSchema.parse(remote);
+  validateRemoteUrl(validated.url, { tokenEnvVar: validated.tokenEnvVar });
+
+  const project = await getProject(projectId);
+  const updated: Project = { ...project, remote: validated };
+  await saveProject(updated);
+  return updated;
+}
+
+export async function clearProjectRemote(projectId: string): Promise<Project> {
+  const project = await getProject(projectId);
+  const { remote: _remote, ...rest } = project;
+  const updated: Project = rest;
+  await saveProject(updated);
+  return updated;
+}
+
+export async function recordRemotePush(
+  projectId: string,
+  lastPush: NonNullable<GitRemoteConfig['lastPush']>,
+): Promise<Project> {
+  const project = await getProject(projectId);
+  if (!project.remote) {
+    throw new ProjectRemoteNotConfiguredError(projectId);
+  }
+  // `lastPush.error` normally arrives already scrubbed (callers construct it
+  // from a caught RemoteError via scrubSecrets themselves), but this helper
+  // must not rely on that: re-scrub here so a caller that forgets can never
+  // land a credential in project.json.
+  const scrubbedLastPush = {
+    ...lastPush,
+    error: lastPush.error ? scrubSecrets(lastPush.error, project.remote.tokenEnvVar) : lastPush.error,
+  };
+  const updated: Project = { ...project, remote: { ...project.remote, lastPush: scrubbedLastPush } };
+  await saveProject(updated);
+  return updated;
 }
 
 export async function listProjects(): Promise<Project[]> {

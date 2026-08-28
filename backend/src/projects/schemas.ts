@@ -4,6 +4,74 @@ import { STAGES, STAGE_STATUSES } from '../orchestrator/stateMachine.js';
 export const stageSchema = z.enum(STAGES);
 export const stageStatusSchema = z.enum(STAGE_STATUSES);
 
+// --- Per-project git remote configuration (attach/push to GitHub etc.) ---
+// Deliberately credential-free: `url` must never carry userinfo, and `tokenEnvVar`
+// is only ever the NAME of a process.env var, never a token value. See
+// git/remoteClient.ts's validateRemoteUrl/scrubSecrets for the enforcement side.
+
+// `remoteName`/`branch` are passed as standalone positional argv elements by
+// git/remoteClient.ts (e.g. `git remote add <name>`, `git config
+// branch.<b>.remote <name>`) — a value beginning with `-` could otherwise be
+// parsed by git as an option. Restrict to a safe git-ref-name-ish charset;
+// remoteClient.ts re-asserts the same shape at the point argv is actually
+// built, since `RemoteTarget` (its looser, pre-persistence input type) can
+// bypass this schema entirely.
+const GIT_REMOTE_NAME_RE = /^(?!-)[A-Za-z0-9._-]+$/;
+const GIT_BRANCH_NAME_RE = /^(?!-)[A-Za-z0-9._/-]+$/;
+
+export const gitRemoteConfigSchema = z.object({
+  url: z.string().min(1),
+  remoteName: z
+    .string()
+    .min(1)
+    .regex(GIT_REMOTE_NAME_RE, 'must be a safe git remote name (letters, digits, ".", "_", "-"; cannot start with "-")')
+    .default('origin'),
+  /** Remote branch to publish to. Defaults to code/'s current branch at attach time. */
+  branch: z
+    .string()
+    .min(1)
+    .regex(GIT_BRANCH_NAME_RE, 'must be a safe git branch name (letters, digits, ".", "_", "/", "-"; cannot start with "-")')
+    .default('main'),
+  /** Push automatically when a loop closes after BUGFIX. Off by default. */
+  autoPush: z.boolean().default(false),
+  /** Name of a process.env var holding a PAT for https URLs. Never the token itself. */
+  tokenEnvVar: z.string().min(1).optional(),
+  attachedAt: z.string(),
+  /** Outcome of the most recent push attempt, so the UI can show a failure the SSE event missed. */
+  lastPush: z
+    .object({
+      at: z.string(),
+      ok: z.boolean(),
+      sha: z.string().optional(),
+      branch: z.string().optional(),
+      trigger: z.enum(['manual', 'loop_completed']).optional(),
+      error: z.string().optional(),
+      /**
+       * Did this push actually move the remote branch? A push over an
+       * already-published HEAD succeeds (`ok: true`) while publishing
+       * nothing, and without this the UI can't tell the two apart. Optional
+       * so `lastPush` records written before this field existed still parse.
+       */
+      pushed: z.boolean().optional(),
+      /** Working tree had uncommitted changes, which a push never includes. */
+      dirty: z.boolean().optional(),
+      /**
+       * The auto-commit made just before this push, when there was loose work
+       * to capture. Absent when the tree was clean, auto-commit was disabled,
+       * or a stage was still running.
+       */
+      committed: z
+        .object({
+          sha: z.string(),
+          message: z.string(),
+          fileCount: z.number().int().nonnegative(),
+        })
+        .optional(),
+    })
+    .optional(),
+});
+export type GitRemoteConfig = z.infer<typeof gitRemoteConfigSchema>;
+
 export const projectSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -12,6 +80,7 @@ export const projectSchema = z.object({
   createdAt: z.string(),
   currentLoop: z.number().int().nonnegative(),
   currentStage: stageSchema,
+  remote: gitRemoteConfigSchema.optional(),
 });
 export type Project = z.infer<typeof projectSchema>;
 
@@ -73,6 +142,16 @@ export const suggestionsSubmissionSchema = z.object({
   suggestions: z.array(suggestionSchema).default([]),
 });
 export type SuggestionsSubmission = z.infer<typeof suggestionsSubmissionSchema>;
+
+/**
+ * A commit message for the auto-commit that runs before a push. `subject` is
+ * the first line; `body` is the optional rest, already newline-separated.
+ */
+export const commitMessageSubmissionSchema = z.object({
+  subject: z.string().min(1).max(120),
+  body: z.string().default(''),
+});
+export type CommitMessageSubmission = z.infer<typeof commitMessageSubmissionSchema>;
 
 export const planSubmissionSchema = z.object({
   markdown: z.string().min(1),

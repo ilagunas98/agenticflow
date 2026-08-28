@@ -32,6 +32,28 @@ const envSchema = z.object({
     .transform((v) => v === 'true'),
   SUGGESTIONS_MODEL: z.string().default('claude-haiku-4-5-20251001'),
   SUGGESTIONS_MAX_TURNS: z.coerce.number().int().positive().default(12),
+  // Per-project git remote (GitHub etc.) push/fetch/ls-remote operations. A generous
+  // but finite bound — see git/remoteClient.ts's remoteGit() for why this must never
+  // be allowed to hang (GIT_TERMINAL_PROMPT=0 alone isn't enough for e.g. a stalled
+  // TCP connection to an unreachable host).
+  GIT_PUSH_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),
+  // Server-wide kill switch for autoPush, independent of each project's own
+  // `remote.autoPush` flag — flip off to freeze all outbound pushes without
+  // touching per-project config.
+  // Server-wide kill switch for the commit that runs before a push. Off means
+  // a push publishes committed history only, exactly as it did before
+  // auto-commit existed.
+  AUTO_COMMIT_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  // Turn cap for the read-only commit-message call. Small: it reads a diff and
+  // calls one tool, and a failure just falls back to the mechanical summary.
+  COMMIT_MESSAGE_MAX_TURNS: z.coerce.number().int().positive().default(8),
+  AUTO_PUSH_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
 });
 
 const parsed = envSchema.parse(process.env);
@@ -58,6 +80,10 @@ export const config = {
   suggestionsEnabled: parsed.SUGGESTIONS_ENABLED,
   suggestionsModel: parsed.SUGGESTIONS_MODEL,
   suggestionsMaxTurns: parsed.SUGGESTIONS_MAX_TURNS,
+  gitPushTimeoutMs: parsed.GIT_PUSH_TIMEOUT_MS,
+  autoPushEnabled: parsed.AUTO_PUSH_ENABLED,
+  autoCommitEnabled: parsed.AUTO_COMMIT_ENABLED,
+  commitMessageMaxTurns: parsed.COMMIT_MESSAGE_MAX_TURNS,
 } as const;
 
 export type AppConfig = typeof config;

@@ -12,7 +12,8 @@ export type PipelineEventType =
   | 'cost'
   | 'budget_exceeded'
   | 'loop_completed'
-  | 'suggestions_ready';
+  | 'suggestions_ready'
+  | 'remote_push';
 
 export interface PipelineEvent {
   type: PipelineEventType;
@@ -73,6 +74,13 @@ export function useProjectEvents(projectId: string | undefined) {
       if (event.type === 'loop_completed' || event.type === 'suggestions_ready') {
         void queryClient.invalidateQueries({ queryKey: ['ideation', projectId] });
       }
+      // A push (manual or auto on loop completion) doesn't change pipeline state —
+      // it's not in STATE_CHANGING_EVENTS — but it does change what the remote
+      // panel and the project list's "has remote" badge should show.
+      if (event.type === 'remote_push') {
+        void queryClient.invalidateQueries({ queryKey: ['remote', projectId] });
+        void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      }
     };
 
     const types: PipelineEventType[] = [
@@ -86,6 +94,7 @@ export function useProjectEvents(projectId: string | undefined) {
       'budget_exceeded',
       'loop_completed',
       'suggestions_ready',
+      'remote_push',
     ];
     for (const type of types) source.addEventListener(type, handle);
 

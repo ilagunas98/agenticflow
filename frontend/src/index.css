@@ -564,6 +564,15 @@ label {
   font-size: 0.85rem;
 }
 
+.callout-warn {
+  color: var(--status-review);
+  background: var(--status-review-soft);
+  border: 1px solid rgba(245, 165, 36, 0.3);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+  font-size: 0.85rem;
+}
+
 .callout-info {
   background: var(--accent-soft);
   border: 1px solid var(--border-accent);
@@ -697,5 +706,238 @@ label {
   }
   .app-header {
     padding: var(--space-3) var(--space-4);
+  }
+}
+
+/* ---------- Help page ---------- */
+
+/* Inline pointers into /help from the panels the docs are about. */
+.help-link {
+  color: var(--accent-cyan);
+  text-decoration: none;
+  border-bottom: 1px solid rgba(34, 211, 238, 0.35);
+  transition: border-color 0.15s ease;
+}
+.help-link:hover {
+  border-bottom-color: var(--accent-cyan);
+}
+
+.help-layout {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.help-toc {
+  position: sticky;
+  top: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border-left: 1px solid var(--border);
+}
+
+.help-toc a {
+  color: var(--text-tertiary);
+  text-decoration: none;
+  font-size: 0.82rem;
+  line-height: 1.3;
+  padding: 0.45em 0 0.45em var(--space-3);
+  border-left: 2px solid transparent;
+  margin-left: -1px;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease;
+}
+.help-toc a:hover {
+  color: var(--text-primary);
+  border-left-color: var(--accent);
+}
+
+.help-section {
+  /* Anchored jumps land under the sticky header, not behind it. */
+  scroll-margin-top: var(--space-5);
+}
+.help-section + .help-section {
+  margin-top: var(--space-7);
+}
+
+.help-section h2 {
+  font-size: 1.15rem;
+  font-weight: 650;
+  color: var(--text-primary);
+  margin: 0 0 var(--space-2);
+  letter-spacing: -0.01em;
+}
+
+.help-section p {
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  line-height: 1.6;
+  margin: 0 0 var(--space-3);
+}
+
+.help-section ul {
+  margin: 0 0 var(--space-3);
+  padding-left: 1.1rem;
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  line-height: 1.65;
+}
+.help-section li {
+  margin-bottom: 0.3em;
+}
+
+/* The setup track: these steps are a real ordered sequence — do them out of
+   order and the connect form rejects you — so the numbering carries meaning. */
+.help-track {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.help-step {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: var(--space-4);
+  position: relative;
+}
+
+.help-step:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 15px;
+  top: 34px;
+  bottom: calc(-1 * var(--space-4));
+  width: 1px;
+  background: linear-gradient(var(--border-strong), var(--border));
+}
+
+.help-step-num {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-full);
+  display: grid;
+  place-items: center;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--accent-cyan);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+}
+
+.help-step h3 {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0.2em 0 var(--space-2);
+}
+
+.help-code {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  line-height: 1.6;
+  color: var(--text-primary);
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3) var(--space-4);
+  overflow-x: auto;
+  white-space: pre;
+  margin: 0 0 var(--space-3);
+}
+.help-code .comment {
+  color: var(--text-tertiary);
+}
+
+.help-inline {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  color: var(--accent-cyan);
+  background: rgba(34, 211, 238, 0.08);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+}
+
+.help-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.help-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+  min-width: 520px;
+}
+.help-table th {
+  text-align: left;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-tertiary);
+  font-weight: 700;
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-canvas-alt);
+  border-bottom: 1px solid var(--border);
+}
+.help-table td {
+  padding: var(--space-3) var(--space-4);
+  color: var(--text-secondary);
+  vertical-align: top;
+  line-height: 1.55;
+  border-bottom: 1px solid var(--border);
+}
+.help-table tr:last-child td {
+  border-bottom: none;
+}
+.help-table td:first-child {
+  color: var(--text-primary);
+}
+
+/* Two columns that mean opposite things: what stays on the server vs. what the
+   project file is allowed to hold. */
+.help-split {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--space-4);
+}
+
+.help-split-col h4 {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin: 0 0 var(--space-2);
+}
+.help-split-col.keeps h4 {
+  color: var(--status-success);
+}
+.help-split-col.never h4 {
+  color: var(--status-danger);
+}
+
+@media (max-width: 860px) {
+  .help-layout {
+    grid-template-columns: 1fr;
+  }
+  .help-toc {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    border-left: none;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: var(--space-3);
+  }
+  .help-toc a {
+    padding: 0.3em 0;
+    border-left: none;
+  }
+  .help-toc a:hover {
+    border-left-color: transparent;
   }
 }

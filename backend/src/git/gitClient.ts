@@ -68,3 +68,25 @@ export async function isClean(cwd: string): Promise<boolean> {
   const status = await gitClient(cwd).status();
   return status.isClean();
 }
+
+/**
+ * Every path with uncommitted work, repo-relative — modified, deleted, and
+ * untracked alike. Files excluded by `.gitignore` never appear (git doesn't
+ * report them), so the project's own ignore rules are the first filter and
+ * `secretGuard.ts` is the second.
+ */
+export async function workingTreeFiles(cwd: string): Promise<string[]> {
+  const status = await gitClient(cwd).status();
+  // `status.files` covers staged, unstaged, and untracked entries in one list;
+  // renames arrive as "old -> new", so keep the destination path.
+  const paths = status.files.map((f) => (f.path.includes(' -> ') ? (f.path.split(' -> ')[1] ?? f.path) : f.path));
+  return [...new Set(paths)].sort();
+}
+
+/** Stages everything (including deletions and untracked files) and commits it. Returns the new sha. */
+export async function commitAll(cwd: string, message: string): Promise<string> {
+  const git = gitClient(cwd);
+  await git.add(['-A']);
+  await git.commit(message);
+  return currentSha(cwd);
+}

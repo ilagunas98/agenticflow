@@ -9,6 +9,8 @@ import {
   bugfixSubmissionSchema,
   implementationCompletionSchema,
   planSubmissionSchema,
+  commitMessageSubmissionSchema,
+  type CommitMessageSubmission,
   suggestionsSubmissionSchema,
   type SuggestionsSubmission,
 } from '../../projects/schemas.js';
@@ -23,6 +25,7 @@ export const SUBMIT_AGENT_TEAM_TOOL = 'submit_agent_team';
 export const MARK_IMPLEMENTATION_COMPLETE_TOOL = 'mark_implementation_complete';
 export const SUBMIT_LEARNINGS_TOOL = 'submit_learnings';
 export const SUBMIT_SUGGESTIONS_TOOL = 'submit_suggestions';
+export const SUBMIT_COMMIT_MESSAGE_TOOL = 'submit_commit_message';
 
 /** MCP tool names are namespaced as mcp__<serverName>__<toolName> when Claude calls them. */
 const mcpName = (toolName: string) => `mcp__${SUBMISSIONS_SERVER_NAME}__${toolName}`;
@@ -32,6 +35,7 @@ export const SUBMIT_AGENT_TEAM_MCP_NAME = mcpName(SUBMIT_AGENT_TEAM_TOOL);
 export const MARK_IMPLEMENTATION_COMPLETE_MCP_NAME = mcpName(MARK_IMPLEMENTATION_COMPLETE_TOOL);
 export const SUBMIT_LEARNINGS_MCP_NAME = mcpName(SUBMIT_LEARNINGS_TOOL);
 export const SUBMIT_SUGGESTIONS_MCP_NAME = mcpName(SUBMIT_SUGGESTIONS_TOOL);
+export const SUBMIT_COMMIT_MESSAGE_MCP_NAME = mcpName(SUBMIT_COMMIT_MESSAGE_TOOL);
 
 export interface SubmissionContext {
   projectId: string;
@@ -291,4 +295,44 @@ export function buildSuggestionsServer(onSubmitted: (submission: SuggestionsSubm
   );
 
   return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitSuggestions] });
+}
+
+/**
+ * Builds the auto-commit's `submit_commit_message` server. Capture-only, for
+ * the same reason as `submit_suggestions` above: this isn't a pipeline gate,
+ * and the caller (git/workingTreeCommit.ts) owns the commit itself. Keeping
+ * the write out of here matters more than usual — the tool runs against a
+ * dirty working tree that is about to be published, so it must not be able to
+ * touch the repo at all.
+ */
+export function buildCommitMessageServer(onSubmitted: (submission: CommitMessageSubmission) => void) {
+  const submitCommitMessage = tool(
+    SUBMIT_COMMIT_MESSAGE_TOOL,
+    'Submit the commit message describing the uncommitted changes you were shown. Call this exactly ' +
+      'once. This is the ONLY way to finish.',
+    {
+      subject: z
+        .string()
+        .min(1)
+        .max(120)
+        .describe(
+          'The first line, in the imperative mood and under ~72 characters — e.g. "add remote push status to the project panel". No trailing period.',
+        ),
+      body: z
+        .string()
+        .default('')
+        .describe(
+          'Optional detail: a short "- " bullet per notable change, explaining what changed and why. Leave empty for a small, self-evident change.',
+        ),
+    },
+    async (args) => {
+      const submission = commitMessageSubmissionSchema.parse(args);
+      onSubmitted(submission);
+      return {
+        content: [{ type: 'text' as const, text: 'Commit message recorded. You may end your turn now.' }],
+      };
+    },
+  );
+
+  return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitCommitMessage] });
 }

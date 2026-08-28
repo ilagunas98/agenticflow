@@ -1,6 +1,10 @@
 import { buildServer } from './api/server.js';
 import { config } from './config.js';
 import { configureAutoAdvance, registerStageHandler, recoverAll } from './orchestrator/orchestrator.js';
+import {
+  CommitMessageGenerator,
+  registerCommitMessageGenerator,
+} from './claude/commitMessageGenerator.js';
 import { AgentDesignStageHandler } from './orchestrator/stages/agentDesign.js';
 import { BugfixStageHandler } from './orchestrator/stages/bugfix.js';
 import { ImplementationStageHandler } from './orchestrator/stages/implementation.js';
@@ -22,6 +26,12 @@ async function main(): Promise<void> {
   // Claude subprocess for post-stage suggestion generation.
   if (config.suggestionsEnabled) {
     registerSuggestionGenerator(new SuggestionGenerator());
+  }
+
+  // Same reasoning: unregistered everywhere else, so the auto-commit that runs
+  // before a push always falls back to its mechanical summary in tests.
+  if (config.autoCommitEnabled) {
+    registerCommitMessageGenerator(new CommitMessageGenerator());
   }
 
   configureAutoAdvance({

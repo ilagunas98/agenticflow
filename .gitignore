@@ -6,3 +6,4 @@ build/
 data/
 backend/test/.tmp-data/
 .DS_Store
+.run/

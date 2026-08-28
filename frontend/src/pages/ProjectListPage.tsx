@@ -65,14 +65,26 @@ export function ProjectListPage() {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [techStack, setTechStack] = useState('');
+  const [remoteUrl, setRemoteUrl] = useState('');
+  const [remoteWarning, setRemoteWarning] = useState<string | undefined>();
 
   const createProject = useMutation({
-    mutationFn: () => api.createProject({ name, description, techStack: techStack || undefined }),
-    onSuccess: () => {
+    mutationFn: () =>
+      api.createProject({
+        name,
+        description,
+        techStack: techStack || undefined,
+        remote: remoteUrl ? { url: remoteUrl } : undefined,
+      }),
+    onSuccess: (result) => {
       setShowForm(false);
       setName('');
       setDescription('');
       setTechStack('');
+      setRemoteUrl('');
+      // The project WAS created either way — a failed remote attach is a
+      // warning to surface, not something that should read as an error state.
+      setRemoteWarning(result.remoteError);
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
     },
   });
@@ -115,6 +127,20 @@ export function ProjectListPage() {
               <span className="field-label">Tech stack (optional)</span>
               <input value={techStack} onChange={(e) => setTechStack(e.target.value)} />
             </label>
+            <label className="field">
+              <span className="field-label">Git remote URL (optional)</span>
+              <input
+                value={remoteUrl}
+                onChange={(e) => setRemoteUrl(e.target.value)}
+                placeholder="https://github.com/you/repo.git"
+              />
+              <span className="field-hint">
+                Attaches on creation. For a private repo, set the credential up from the project page afterward.{' '}
+                <Link to="/help#setup" className="help-link">
+                  How to connect GitHub
+                </Link>
+              </span>
+            </label>
             <button type="submit" className="btn btn-primary" disabled={createProject.isPending} style={{ alignSelf: 'flex-start' }}>
               {createProject.isPending ? 'Creating…' : 'Create project'}
             </button>
@@ -122,6 +148,13 @@ export function ProjectListPage() {
           </motion.form>
         )}
       </AnimatePresence>
+
+      {remoteWarning && (
+        <p className="callout-error section" style={{ marginTop: 0, marginBottom: 'var(--space-5)' }}>
+          Project created, but the git remote couldn&apos;t be attached: {remoteWarning}. You can retry from the
+          project page.
+        </p>
+      )}
 
       {projectsQuery.isLoading && (
         <div className="grid-cards">
@@ -156,9 +189,20 @@ export function ProjectListPage() {
 
             <div className="row" style={{ marginTop: 'var(--space-4)', justifyContent: 'space-between' }}>
               <span className="muted mono">loop {p.currentLoop}</span>
-              <span className="badge" style={STAGE_BADGE}>
-                {p.currentStage.replace(/_/g, ' ')}
-              </span>
+              <div className="row" style={{ gap: 6 }}>
+                {p.hasRemote && (
+                  <span
+                    className="badge"
+                    title="This project has a git remote attached"
+                    style={{ color: 'var(--status-success)', background: 'var(--status-success-soft)', borderColor: 'rgba(52,211,153,0.25)' }}
+                  >
+                    Remote
+                  </span>
+                )}
+                <span className="badge" style={STAGE_BADGE}>
+                  {p.currentStage.replace(/_/g, ' ')}
+                </span>
+              </div>
             </div>
 
             <div
