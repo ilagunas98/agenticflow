@@ -13,7 +13,8 @@ export type PipelineEventType =
   | 'budget_exceeded'
   | 'loop_completed'
   | 'suggestions_ready'
-  | 'remote_push';
+  | 'remote_push'
+  | 'mirror_sync';
 
 export interface PipelineEvent {
   type: PipelineEventType;
@@ -77,7 +78,9 @@ export function useProjectEvents(projectId: string | undefined) {
       // A push (manual or auto on loop completion) doesn't change pipeline state —
       // it's not in STATE_CHANGING_EVENTS — but it does change what the remote
       // panel and the project list's "has remote" badge should show.
-      if (event.type === 'remote_push') {
+      // A mirror sync can fast-forward code/ underneath the panel, so it
+      // refreshes the same views a push does.
+      if (event.type === 'remote_push' || event.type === 'mirror_sync') {
         void queryClient.invalidateQueries({ queryKey: ['remote', projectId] });
         void queryClient.invalidateQueries({ queryKey: ['projects'] });
       }
@@ -95,6 +98,7 @@ export function useProjectEvents(projectId: string | undefined) {
       'loop_completed',
       'suggestions_ready',
       'remote_push',
+      'mirror_sync',
     ];
     for (const type of types) source.addEventListener(type, handle);
 

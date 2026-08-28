@@ -14,7 +14,8 @@ export type PipelineEventType =
   // Payload: `{ ok, trigger: 'manual' | 'loop_completed', branch?, sha?, error?, kind? }`.
   // `error` (when present) is already scrubbed by the publishing caller — see
   // git/remoteClient.ts's scrubSecrets.
-  | 'remote_push';
+  | 'remote_push'
+  | 'mirror_sync';
 
 export interface PipelineEvent {
   type: PipelineEventType;

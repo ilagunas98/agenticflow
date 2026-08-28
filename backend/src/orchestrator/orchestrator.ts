@@ -27,6 +27,7 @@ import {
   rebuildStateFromHistory,
   saveState,
 } from './pipelineStore.js';
+import { triggerMirrorSync } from './mirrorSync.js';
 import { triggerRemotePush } from './remoteSync.js';
 import {
   canTransition,
@@ -433,6 +434,11 @@ export async function completeStage(projectId: string, summary: string): Promise
     // IMPLEMENTATION_REVIEW rejection hard-resets code/, so pushing any earlier
     // in the loop risks publishing commits that a later rejection then discards.
     triggerRemotePush(projectId, 'loop_completed');
+    // Then bring this checkout into step with what that push published (and
+    // publish anything committed here it hasn't seen). Ordered after the push
+    // deliberately: the dev copy is the side that just produced work, so it
+    // publishes first and this repo fast-forwards onto it.
+    triggerMirrorSync(projectId);
   }
 
   eventBus.publish({

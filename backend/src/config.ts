@@ -50,6 +50,17 @@ const envSchema = z.object({
   // Turn cap for the read-only commit-message call. Small: it reads a diff and
   // calls one tool, and a failure just falls back to the mechanical summary.
   COMMIT_MESSAGE_MAX_TURNS: z.coerce.number().int().positive().default(8),
+  // --- Mirror: keep this checkout and the pipeline's dev copy of it in step
+  // through their shared remote (orchestrator/mirrorSync.ts). Unset
+  // MIRROR_REPO_PATH disables it, which is why tests and any other checkout are
+  // unaffected without needing the kill switch.
+  MIRROR_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  MIRROR_REPO_PATH: z.string().optional(),
+  MIRROR_BRANCH: z.string().default('master'),
+  MIRROR_TOKEN_ENV_VAR: z.string().optional(),
   AUTO_PUSH_ENABLED: z
     .enum(['true', 'false'])
     .default('true')
@@ -83,6 +94,10 @@ export const config = {
   gitPushTimeoutMs: parsed.GIT_PUSH_TIMEOUT_MS,
   autoPushEnabled: parsed.AUTO_PUSH_ENABLED,
   autoCommitEnabled: parsed.AUTO_COMMIT_ENABLED,
+  mirrorEnabled: parsed.MIRROR_ENABLED,
+  mirrorRepoPath: parsed.MIRROR_REPO_PATH,
+  mirrorBranch: parsed.MIRROR_BRANCH,
+  mirrorTokenEnvVar: parsed.MIRROR_TOKEN_ENV_VAR,
   commitMessageMaxTurns: parsed.COMMIT_MESSAGE_MAX_TURNS,
 } as const;
 

@@ -1,30 +1,35 @@
-import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import simpleGit from 'simple-git';
 import { loadState } from '../src/orchestrator/pipelineStore.js';
 import * as paths from '../src/projects/paths.js';
 import { createProject, projectExists } from '../src/projects/projectStore.js';
 
-const run = promisify(execFile);
-
 /**
  * Seeds a *dev copy of this very repo* as a project inside the pipeline, so the
  * app can be used to build itself from here on.
  *
- * The copy is a snapshot of the working tree with its own fresh git history —
- * deliberately NOT a clone sharing this repo's history, because an
- * IMPLEMENTATION_REVIEW rejection does `git reset --hard` on `code/`, and that
- * must never be able to touch the real repo's commits.
- *
  *   npm run seed:self
  *
- * Idempotent: run it again to bring an existing copy up to date with the current
- * working tree, keeping the copy's own git history, its node_modules, its
- * ideation inbox and any promoted agent team. To re-cut from scratch instead,
- * delete the project directory first.
+ * The copy is a real **clone** sharing this repo's history, so the two can
+ * mirror each other through their common remote (see orchestrator/mirrorSync.ts).
+ * It was previously an rsync snapshot with its own fresh history, on the theory
+ * that an IMPLEMENTATION_REVIEW rejection's `git reset --hard` on `code/` must
+ * never reach the real repo's commits. A clone is safe from that: `code/` has
+ * its own `.git`, and a reset there moves only the clone's branch pointer — it
+ * cannot rewrite history in the repo it was cloned from. What unrelated
+ * histories *did* guarantee was that nothing could ever sync, which is why they
+ * are gone.
+ *
+ * Idempotent: run it again to fast-forward an existing copy onto this repo's
+ * committed history, keeping its node_modules, its ideation inbox, and its
+ * `backend/.env`. To re-cut from scratch, delete the project directory first.
+ *
+ * Fetches from this repo's own path on disk rather than over the network, so
+ * seeding needs no credentials and works offline. `origin` in the copy is then
+ * pointed at whatever remote this repo uses, which is what the mirror syncs
+ * through.
  */
 
 const PROJECT_NAME = 'Claude Project Pipeline (dev)';
@@ -43,30 +48,9 @@ const TECH_STACK =
   'React 19 + Vite + TanStack Query on the frontend. npm workspaces monorepo.';
 
 /**
- * Everything that must not travel into the copy. `backend/data` is the big one:
- * it holds every project's working tree (including, once this runs, this copy
- * itself), so including it would nest the pipeline's data inside its own code.
- */
-const EXCLUDES = [
-  '.git',
-  'node_modules',
-  'dist',
-  'build',
-  'backend/data',
-  'backend/test/.tmp-data',
-  '.env',
-  '*.log',
-  '.DS_Store',
-  // Pipeline-managed state that lives in the copy but has no counterpart here:
-  // the promoted agent team. rsync --delete would wipe it on every sync
-  // otherwise, silently destroying the team an approved Agent Design produced.
-  // (rsync protects excluded paths on the receiving side from deletion.)
-  '.claude',
-];
-
-/**
  * Ports for the copy, so that if an agent ever runs the dev servers inside it
- * they don't fight the real instance on 4100/5173 for a socket.
+ * they don't fight the real instance on 4100/5173 for a socket. Untracked
+ * (`.env` is gitignored), so a clone never carries it and it is written once.
  */
 const COPY_ENV = ['PORT=4200', 'DATA_DIR=./data', 'AUTO_ADVANCE=false', ''].join('\n');
 
@@ -85,59 +69,79 @@ async function assertSafeToSync(): Promise<void> {
   );
 }
 
+/** This repo's own `origin`, so the copy mirrors through the same remote. */
+async function upstreamRemoteUrl(repoRoot: string): Promise<string | undefined> {
+  const remotes = await simpleGit(repoRoot).getRemotes(true);
+  return remotes.find((r) => r.name === 'origin')?.refs?.fetch || undefined;
+}
+
 async function main(): Promise<void> {
   const repoRoot = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
+  const sourceGit = simpleGit(repoRoot);
+  const branch = (await sourceGit.raw(['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+  const sourceHead = (await sourceGit.revparse(['HEAD'])).trim();
   const existing = await projectExists(PROJECT_ID);
+  const codeDir = paths.codeDir(PROJECT_ID);
 
   if (existing) {
     await assertSafeToSync();
-    console.log(`Project "${PROJECT_ID}" exists — syncing it to the current working tree.`);
+    console.log(`Project "${PROJECT_ID}" exists — fast-forwarding it onto ${branch} (${sourceHead.slice(0, 8)}).`);
+
+    const git = simpleGit(codeDir);
+    // Fetch straight from this repo's path into the copy's tracking ref, then
+    // fast-forward only. A copy that has diverged (its own commits, or a
+    // rejection's hard reset) is reported rather than reset — losing work
+    // silently is exactly what a "sync" script must never do.
+    await git.raw(['fetch', repoRoot, `+refs/heads/${branch}:refs/remotes/upstream/${branch}`]);
+    try {
+      await git.raw(['merge', '--ff-only', `refs/remotes/upstream/${branch}`]);
+    } catch {
+      const head = (await git.revparse(['HEAD'])).trim();
+      throw new Error(
+        `The dev copy at ${codeDir} has diverged from this repo (copy is at ${head.slice(0, 8)}, ` +
+          `this repo at ${sourceHead.slice(0, 8)}) and cannot be fast-forwarded. Reconcile it by hand, ` +
+          'or delete the project directory and re-seed.',
+      );
+    }
   } else {
     await createProject({ name: PROJECT_NAME, description: DESCRIPTION, techStack: TECH_STACK });
     console.log(`Created project "${PROJECT_ID}"`);
+
+    // createProject ran `git init` here; a clone needs the directory empty.
+    await fs.rm(codeDir, { recursive: true, force: true });
+    await simpleGit().clone(repoRoot, codeDir, ['--branch', branch]);
+    console.log(`Cloned this repo's history into ${codeDir}`);
   }
 
-  const codeDir = paths.codeDir(PROJECT_ID);
-  const args = [
-    '-a',
-    '--delete',
-    ...EXCLUDES.flatMap((e) => ['--exclude', e]),
-    `${repoRoot}/`,
-    `${codeDir}/`,
-  ];
-  await run('rsync', args);
-  console.log(`Copied the working tree into ${codeDir}`);
+  // Point the copy at the shared remote, so mirroring goes through it rather
+  // than through this checkout's path. Absent an origin here, the copy keeps
+  // pointing at this repo on disk, which still syncs — just locally.
+  const upstream = await upstreamRemoteUrl(repoRoot);
+  const git = simpleGit(codeDir);
+  if (upstream) {
+    const copyRemotes = await git.getRemotes(false);
+    if (copyRemotes.some((r) => r.name === 'origin')) {
+      await git.remote(['set-url', 'origin', upstream]);
+    } else {
+      await git.addRemote('origin', upstream);
+    }
+    console.log(`origin -> ${upstream}`);
+  }
 
   // Written once, then left alone — the operator may have tuned it.
   const envPath = path.join(codeDir, 'backend', '.env');
   if (!(await fs.access(envPath).then(() => true).catch(() => false))) {
+    await fs.mkdir(path.dirname(envPath), { recursive: true });
     await fs.writeFile(envPath, COPY_ENV, 'utf8');
   }
 
-  // createProject already ran `git init` here with a repo-local identity.
-  const git = simpleGit(codeDir);
-  await git.add('-A');
-  const staged = await git.diff(['--cached', '--name-only']);
-  if (!staged.trim()) {
-    console.log('\nAlready up to date — nothing to commit.');
-    return;
-  }
-
-  const changed = staged.split('\n').filter(Boolean);
-  await git.commit(
-    existing ? 'chore: sync dev copy with upstream working tree' : 'chore: seed dev copy of the pipeline manager',
-  );
-  const sha = (await git.revparse(['HEAD'])).trim();
-  console.log(`Committed ${changed.length} changed file(s) as ${sha.slice(0, 8)}`);
-  for (const f of changed.slice(0, 15)) console.log(`    ${f}`);
-  if (changed.length > 15) console.log(`    … and ${changed.length - 15} more`);
-
+  const head = (await git.revparse(['HEAD'])).trim();
   const fileCount = (await git.raw(['ls-files'])).split('\n').filter(Boolean).length;
-  console.log(`\nDone. ${fileCount} files tracked. Project id: ${PROJECT_ID}`);
+  console.log(`\nDone. ${fileCount} files tracked, at ${head.slice(0, 8)}. Project id: ${PROJECT_ID}`);
   if (!existing) console.log('Next: open the GUI, hit "+ Feature", and pick this project.');
 }
 
 main().catch((err) => {
-  console.error(err);
+  console.error(err instanceof Error ? err.message : err);
   process.exit(1);
 });
