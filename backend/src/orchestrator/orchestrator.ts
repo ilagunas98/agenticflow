@@ -27,6 +27,7 @@ import {
   rebuildStateFromHistory,
   saveState,
 } from './pipelineStore.js';
+import { triggerRemotePush } from './remoteSync.js';
 import {
   canTransition,
   isClaudeStage,
@@ -428,6 +429,10 @@ export async function completeStage(projectId: string, summary: string): Promise
       loopId: state.currentLoopId,
       data: loopSummary,
     });
+    // Loop completion is the first point at which code/ history is stable: an
+    // IMPLEMENTATION_REVIEW rejection hard-resets code/, so pushing any earlier
+    // in the loop risks publishing commits that a later rejection then discards.
+    triggerRemotePush(projectId, 'loop_completed');
   }
 
   eventBus.publish({

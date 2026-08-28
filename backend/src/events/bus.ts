@@ -10,7 +10,11 @@ export type PipelineEventType =
   | 'cost'
   | 'budget_exceeded'
   | 'loop_completed'
-  | 'suggestions_ready';
+  | 'suggestions_ready'
+  // Payload: `{ ok, trigger: 'manual' | 'loop_completed', branch?, sha?, error?, kind? }`.
+  // `error` (when present) is already scrubbed by the publishing caller — see
+  // git/remoteClient.ts's scrubSecrets.
+  | 'remote_push';
 
 export interface PipelineEvent {
   type: PipelineEventType;

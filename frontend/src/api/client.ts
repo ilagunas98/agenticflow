@@ -23,6 +23,50 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.text() as unknown as Promise<T>;
 }
 
+/** Carries the structured `kind` the remote endpoints attach to failure bodies
+ * (e.g. `non-fast-forward`), so callers can branch on it — not just display text. */
+export class RemoteApiError extends Error {
+  kind?: string;
+  constructor(message: string, kind?: string) {
+    super(message);
+    this.name = 'RemoteApiError';
+    this.kind = kind;
+  }
+}
+
+/**
+ * Like `request`, but for the `/remote*` endpoints, which report failures as a
+ * JSON body (`{ error, kind? }` or Fastify's `{ statusCode, error, message }`)
+ * rather than plain text — surfaced here as `RemoteApiError.kind` so the GUI
+ * can offer the (deliberately hard to reach) force-push affordance only after
+ * a real `non-fast-forward` failure.
+ */
+async function requestRemote<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE_URL}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(AUTH_TOKEN ? { Authorization: `Bearer ${AUTH_TOKEN}` } : {}),
+      ...init?.headers,
+    },
+  });
+  const contentType = res.headers.get('content-type') ?? '';
+  const isJson = contentType.includes('application/json');
+  if (!res.ok) {
+    if (isJson) {
+      const body = (await res.json()) as { error?: string; message?: string; kind?: string };
+      throw new RemoteApiError(
+        body.message ?? body.error ?? `${init?.method ?? 'GET'} ${path} failed: ${res.status}`,
+        body.kind,
+      );
+    }
+    throw new RemoteApiError(`${init?.method ?? 'GET'} ${path} failed: ${res.status} ${await res.text()}`);
+  }
+  if (res.status === 204) return undefined as unknown as T;
+  if (isJson) return res.json() as Promise<T>;
+  return res.text() as unknown as Promise<T>;
+}
+
 export function sseUrl(path: string): string {
   // `new URL` needs a base when BASE_URL is empty (same-origin), which is the default.
   const url = new URL(`${BASE_URL}${path}`, window.location.origin);
@@ -50,6 +94,60 @@ export interface ProjectSummary extends Project {
   /** Free to take a new feature request right now. */
   canStartLoop: boolean;
   blockedReason?: string;
+  hasRemote: boolean;
+}
+
+// --- Per-project git remote (attach/push to GitHub etc.) — mirrors
+// backend/src/projects/schemas.ts's gitRemoteConfigSchema and
+// backend/src/git/remoteClient.ts's RemoteStatusResult exactly. `url` here is
+// always the scrubbed form the backend sends; never send a raw credential back.
+export interface GitRemoteConfig {
+  url: string;
+  remoteName: string;
+  branch: string;
+  autoPush: boolean;
+  /** Name of a process.env var holding a PAT — never the token itself. */
+  tokenEnvVar?: string;
+  attachedAt: string;
+  lastPush?: {
+    at: string;
+    ok: boolean;
+    sha?: string;
+    branch?: string;
+    trigger?: 'manual' | 'loop_completed';
+    error?: string;
+  };
+}
+
+export interface RemoteStatus {
+  branch: string;
+  headSha?: string;
+  ahead: number | null;
+  behind: number | null;
+  dirty: boolean;
+  hasUpstreamRef: boolean;
+  fetchError?: string;
+}
+
+export type RemoteInfo =
+  | { configured: false }
+  | { configured: true; remote: GitRemoteConfig; status: RemoteStatus };
+
+/** Body for both `PUT /remote` and the optional `remote` on `POST /projects`. */
+export interface SetRemoteInput {
+  url: string;
+  branch?: string;
+  remoteName?: string;
+  autoPush?: boolean;
+  tokenEnvVar?: string;
+  verify?: boolean;
+}
+
+export interface PushRemoteResult {
+  pushed: boolean;
+  sha: string;
+  branch: string;
+  dirty: boolean;
 }
 
 export const STAGES = [
@@ -207,8 +305,17 @@ export const api = {
 
   listProjects: () => request<ProjectSummary[]>('/api/projects'),
   getProject: (id: string) => request<Project>(`/api/projects/${id}`),
-  createProject: (input: { name: string; description: string; techStack?: string }) =>
-    request<Project>('/api/projects', { method: 'POST', body: JSON.stringify(input) }),
+  createProject: (input: {
+    name: string;
+    description: string;
+    techStack?: string;
+    /** Attach (and adopt, if it already has history) a remote at creation time. */
+    remote?: SetRemoteInput;
+  }) =>
+    request<Project & { remote?: GitRemoteConfig; remoteError?: string }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
 
   getState: (id: string) => request<StateAndHistory>(`/api/projects/${id}/state`),
   /** Either promote an existing ideation entry, or supply a fresh idea inline. */
@@ -272,4 +379,16 @@ export const api = {
     request<void>(`/api/projects/${id}/ideation/${entryId}`, { method: 'DELETE' }),
   scanRepo: (id: string) =>
     request<ScanResult>(`/api/projects/${id}/ideation/scan`, { method: 'POST' }),
+
+  getRemote: (id: string, opts: { refresh?: boolean } = {}) =>
+    requestRemote<RemoteInfo>(`/api/projects/${id}/remote${opts.refresh ? '?refresh=true' : ''}`),
+  setRemote: (id: string, input: SetRemoteInput) =>
+    requestRemote<RemoteInfo>(`/api/projects/${id}/remote`, { method: 'PUT', body: JSON.stringify(input) }),
+  deleteRemote: (id: string) => requestRemote<void>(`/api/projects/${id}/remote`, { method: 'DELETE' }),
+  pushRemote: (id: string, opts: { force?: boolean } = {}) =>
+    requestRemote<PushRemoteResult>(`/api/projects/${id}/remote/push`, {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    }),
+  adoptRemote: (id: string) => requestRemote<RemoteInfo>(`/api/projects/${id}/remote/adopt`, { method: 'POST' }),
 };
