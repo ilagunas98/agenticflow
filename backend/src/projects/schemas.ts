@@ -153,6 +153,21 @@ export const commitMessageSubmissionSchema = z.object({
 });
 export type CommitMessageSubmission = z.infer<typeof commitMessageSubmissionSchema>;
 
+/**
+ * Patch notes for a pending app update — a summary of the commits between the
+ * running version and the incoming one. Capture-only, like the suggestions
+ * submission: nothing here is a pipeline artifact, so the schema exists purely
+ * to give Claude a shape to fill in.
+ */
+export const releaseNotesSubmissionSchema = z.object({
+  summary: z.string().min(1),
+  highlights: z
+    .array(z.object({ title: z.string().min(1), detail: z.string().min(1) }))
+    .default([]),
+  breaking: z.array(z.string().min(1)).default([]),
+});
+export type ReleaseNotesSubmission = z.infer<typeof releaseNotesSubmissionSchema>;
+
 export const planSubmissionSchema = z.object({
   markdown: z.string().min(1),
   summary: z.string().min(1),

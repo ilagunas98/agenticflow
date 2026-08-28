@@ -65,6 +65,28 @@ const envSchema = z.object({
     .enum(['true', 'false'])
     .default('true')
     .transform((v) => v === 'true'),
+  // --- App self-update (update/). Reuses the MIRROR_* block above wholesale:
+  // the repo being updated IS the mirror checkout the server runs from, and its
+  // remote is the update source. Unset MIRROR_REPO_PATH therefore disables
+  // updates too, without needing this kill switch.
+  UPDATE_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  // How stale a cached update check may be before the next caller pays for a
+  // network fetch. The GUI polls, and several browser tabs poll independently,
+  // so without this every tab would be its own fetch.
+  UPDATE_CHECK_TTL_MS: z.coerce.number().int().nonnegative().default(60000),
+  // Wall clock for the whole pre-merge verification (worktree checkout, any
+  // dependency install, and every verify command together).
+  UPDATE_VERIFY_TIMEOUT_MS: z.coerce.number().int().positive().default(600000),
+  // What must pass, in a throwaway worktree at the incoming commit, before the
+  // live checkout is allowed to fast-forward onto it. Comma-separated; an empty
+  // value means no verification at all (the pre-update behaviour). Overridable
+  // so the test suite can substitute something that never shells out to npm.
+  UPDATE_VERIFY_COMMANDS: z
+    .string()
+    .default('npm run typecheck --workspace backend,npm run build --workspace frontend'),
 });
 
 const parsed = envSchema.parse(process.env);
@@ -99,6 +121,12 @@ export const config = {
   mirrorBranch: parsed.MIRROR_BRANCH,
   mirrorTokenEnvVar: parsed.MIRROR_TOKEN_ENV_VAR,
   commitMessageMaxTurns: parsed.COMMIT_MESSAGE_MAX_TURNS,
+  updateEnabled: parsed.UPDATE_ENABLED,
+  updateCheckTtlMs: parsed.UPDATE_CHECK_TTL_MS,
+  updateVerifyTimeoutMs: parsed.UPDATE_VERIFY_TIMEOUT_MS,
+  updateVerifyCommands: parsed.UPDATE_VERIFY_COMMANDS.split(',')
+    .map((c) => c.trim())
+    .filter(Boolean),
 } as const;
 
 export type AppConfig = typeof config;

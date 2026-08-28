@@ -11,6 +11,8 @@ import {
   planSubmissionSchema,
   commitMessageSubmissionSchema,
   type CommitMessageSubmission,
+  releaseNotesSubmissionSchema,
+  type ReleaseNotesSubmission,
   suggestionsSubmissionSchema,
   type SuggestionsSubmission,
 } from '../../projects/schemas.js';
@@ -26,6 +28,7 @@ export const MARK_IMPLEMENTATION_COMPLETE_TOOL = 'mark_implementation_complete';
 export const SUBMIT_LEARNINGS_TOOL = 'submit_learnings';
 export const SUBMIT_SUGGESTIONS_TOOL = 'submit_suggestions';
 export const SUBMIT_COMMIT_MESSAGE_TOOL = 'submit_commit_message';
+export const SUBMIT_RELEASE_NOTES_TOOL = 'submit_release_notes';
 
 /** MCP tool names are namespaced as mcp__<serverName>__<toolName> when Claude calls them. */
 const mcpName = (toolName: string) => `mcp__${SUBMISSIONS_SERVER_NAME}__${toolName}`;
@@ -36,6 +39,7 @@ export const MARK_IMPLEMENTATION_COMPLETE_MCP_NAME = mcpName(MARK_IMPLEMENTATION
 export const SUBMIT_LEARNINGS_MCP_NAME = mcpName(SUBMIT_LEARNINGS_TOOL);
 export const SUBMIT_SUGGESTIONS_MCP_NAME = mcpName(SUBMIT_SUGGESTIONS_TOOL);
 export const SUBMIT_COMMIT_MESSAGE_MCP_NAME = mcpName(SUBMIT_COMMIT_MESSAGE_TOOL);
+export const SUBMIT_RELEASE_NOTES_MCP_NAME = mcpName(SUBMIT_RELEASE_NOTES_TOOL);
 
 export interface SubmissionContext {
   projectId: string;
@@ -335,4 +339,50 @@ export function buildCommitMessageServer(onSubmitted: (submission: CommitMessage
   );
 
   return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitCommitMessage] });
+}
+
+/**
+ * Builds the app-update's `submit_release_notes` server. Capture-only, exactly
+ * like `submit_suggestions` and `submit_commit_message`: patch notes describe
+ * an update, they don't gate one, so nothing is written from here. This tool
+ * runs against the repo the server itself is running from, which is the
+ * strongest possible reason to keep it incapable of writing anything.
+ */
+export function buildReleaseNotesServer(onSubmitted: (submission: ReleaseNotesSubmission) => void) {
+  const submitReleaseNotes = tool(
+    SUBMIT_RELEASE_NOTES_TOOL,
+    'Submit the patch notes for the commits you were shown. Call this exactly once. This is the ONLY way to finish.',
+    {
+      summary: z
+        .string()
+        .min(1)
+        .describe(
+          'One or two sentences a user of this app would understand, saying what this update changes overall. Describe outcomes, not file names.',
+        ),
+      highlights: z
+        .array(
+          z.object({
+            title: z.string().min(1).describe('A short label for one notable change.'),
+            detail: z.string().min(1).describe('One or two sentences on what it does and why it matters.'),
+          }),
+        )
+        .default([])
+        .describe('The handful of changes worth calling out. Merge related commits; skip pure noise.'),
+      breaking: z
+        .array(z.string().min(1))
+        .default([])
+        .describe(
+          'Anything requiring action from the operator after updating — a new env var, a config change, a manual migration. Empty if there is none; never invent one.',
+        ),
+    },
+    async (args) => {
+      const submission = releaseNotesSubmissionSchema.parse(args);
+      onSubmitted(submission);
+      return {
+        content: [{ type: 'text' as const, text: 'Release notes recorded. You may end your turn now.' }],
+      };
+    },
+  );
+
+  return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitReleaseNotes] });
 }

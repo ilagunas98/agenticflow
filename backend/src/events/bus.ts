@@ -15,7 +15,10 @@ export type PipelineEventType =
   // `error` (when present) is already scrubbed by the publishing caller — see
   // git/remoteClient.ts's scrubSecrets.
   | 'remote_push'
-  | 'mirror_sync';
+  | 'mirror_sync'
+  // App self-update. Published with projectId '*' since it concerns the server,
+  // not a project — the GUI polls /api/app/update rather than subscribing.
+  | 'app_update';
 
 export interface PipelineEvent {
   type: PipelineEventType;

@@ -159,4 +159,22 @@ export function sessionIndexPath(projectId: string): string {
   return path.join(claudeSessionsDir(projectId), 'session-index.json');
 }
 
+/**
+ * App-level self-update state — deliberately a sibling of `projects/` rather
+ * than inside it: it describes the *server's own* checkout, not any one
+ * project, and must survive the restart an update causes.
+ */
+export function appUpdateDir(): string {
+  return path.join(config.dataDir, 'app-update');
+}
+
+export function appUpdateStatusPath(): string {
+  return path.join(appUpdateDir(), 'status.json');
+}
+
+/** Patch notes are pinned to the exact range they describe, so a cached set can never be shown for a different update. */
+export function appUpdateNotesPath(fromSha: string, toSha: string): string {
+  return path.join(appUpdateDir(), `notes-${fromSha.slice(0, 12)}-${toSha.slice(0, 12)}.json`);
+}
+
 export { loopDirName };

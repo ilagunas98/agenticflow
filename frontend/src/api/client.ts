@@ -97,6 +97,133 @@ export interface ProjectSummary extends Project {
   hasRemote: boolean;
 }
 
+
+// --- App self-update — mirrors backend/src/update/updateChecker.ts's
+// UpdateCheck, updateService.ts's UpdateStatusResponse, and applyUpdate.ts's
+// UpdateStatusRecord / ApplyUpdateResult.
+
+export type UpdateBlocker =
+  | 'disabled'
+  | 'unavailable'
+  | 'no-remote'
+  | 'dirty'
+  | 'diverged'
+  | 'stage-running';
+
+export interface UpdateCommit {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  body: string;
+  author: string;
+  date: string;
+}
+
+export interface UpdateCheck {
+  available: boolean;
+  behind: number;
+  ahead: number;
+  currentSha: string;
+  targetSha?: string;
+  commits: UpdateCommit[];
+  files: string[];
+  depsChanged: boolean;
+  dirty: boolean;
+  diverged: boolean;
+  blockers: UpdateBlocker[];
+  branch: string;
+  remoteName: string;
+  checkedAt: string;
+  fetchError?: string;
+  enabled: boolean;
+  /** Projects whose Claude stage would be killed by the restart an update causes. */
+  runningStages: Array<{ projectId: string; stage: string }>;
+}
+
+export interface UpdateNotes {
+  markdown: string;
+  /** False when these are the raw commit list rather than a Claude summary. */
+  generated: boolean;
+  summary?: string;
+  breaking?: string[];
+  fromSha: string;
+  toSha: string;
+}
+
+export interface VerificationRun {
+  command: string;
+  ok: boolean;
+  output: string;
+  durationMs: number;
+}
+
+export type UpdatePhase = 'verifying' | 'installing' | 'applying' | 'applied' | 'failed';
+
+export interface UpdateStatusRecord {
+  phase: UpdatePhase;
+  fromSha: string;
+  toSha: string;
+  startedAt: string;
+  finishedAt?: string;
+  verification: VerificationRun[];
+  error?: string;
+  kind?: string;
+  blockers?: UpdateBlocker[];
+  depsInstalled?: boolean;
+}
+
+export interface ApplyUpdateResult extends UpdateStatusRecord {
+  ok: boolean;
+}
+
+/**
+ * Like `requestRemote`, but for `/api/app/update*`. A refused update carries
+ * more than a `kind`: the reader needs the blockers that stopped it, or the
+ * verification output that failed, to know what to do next. Those ride on the
+ * thrown error rather than being flattened into a message string.
+ */
+export class UpdateApiError extends Error {
+  kind?: string;
+  blockers?: UpdateBlocker[];
+  verification?: VerificationRun[];
+  constructor(message: string, body?: { kind?: string; blockers?: UpdateBlocker[]; verification?: VerificationRun[] }) {
+    super(message);
+    this.name = 'UpdateApiError';
+    this.kind = body?.kind;
+    this.blockers = body?.blockers;
+    this.verification = body?.verification;
+  }
+}
+
+async function requestUpdate<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE_URL}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(AUTH_TOKEN ? { Authorization: `Bearer ${AUTH_TOKEN}` } : {}),
+      ...init?.headers,
+    },
+  });
+  const contentType = res.headers.get('content-type') ?? '';
+  const isJson = contentType.includes('application/json');
+  if (!res.ok) {
+    if (isJson) {
+      const body = (await res.json()) as {
+        error?: string;
+        message?: string;
+        kind?: string;
+        blockers?: UpdateBlocker[];
+        verification?: VerificationRun[];
+      };
+      throw new UpdateApiError(body.error ?? body.message ?? `${init?.method ?? 'GET'} ${path} failed: ${res.status}`, body);
+    }
+    throw new UpdateApiError(`${init?.method ?? 'GET'} ${path} failed: ${res.status} ${await res.text()}`);
+  }
+  if (res.status === 204) return undefined as unknown as T;
+  if (isJson) return res.json() as Promise<T>;
+  return res.text() as unknown as Promise<T>;
+}
+
 // --- Per-project git remote (attach/push to GitHub etc.) — mirrors
 // backend/src/projects/schemas.ts's gitRemoteConfigSchema and
 // backend/src/git/remoteClient.ts's RemoteStatusResult exactly. `url` here is
@@ -408,4 +535,15 @@ export const api = {
       body: JSON.stringify(opts),
     }),
   adoptRemote: (id: string) => requestRemote<RemoteInfo>(`/api/projects/${id}/remote/adopt`, { method: 'POST' }),
+
+  // App self-update — see `requestUpdate` for why these don't use `request`.
+  getUpdate: (opts: { refresh?: boolean } = {}) =>
+    requestUpdate<UpdateCheck>(`/api/app/update${opts.refresh ? '?refresh=true' : ''}`),
+  getUpdateNotes: () => requestUpdate<UpdateNotes | undefined>('/api/app/update/notes'),
+  getUpdateStatus: () => requestUpdate<UpdateStatusRecord | undefined>('/api/app/update/status'),
+  applyUpdate: (targetSha: string) =>
+    requestUpdate<ApplyUpdateResult>('/api/app/update/apply', {
+      method: 'POST',
+      body: JSON.stringify({ targetSha }),
+    }),
 };

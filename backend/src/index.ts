@@ -5,6 +5,10 @@ import {
   CommitMessageGenerator,
   registerCommitMessageGenerator,
 } from './claude/commitMessageGenerator.js';
+import {
+  registerReleaseNotesGenerator,
+  ReleaseNotesGenerator,
+} from './claude/releaseNotesGenerator.js';
 import { AgentDesignStageHandler } from './orchestrator/stages/agentDesign.js';
 import { BugfixStageHandler } from './orchestrator/stages/bugfix.js';
 import { ImplementationStageHandler } from './orchestrator/stages/implementation.js';
@@ -32,6 +36,12 @@ async function main(): Promise<void> {
   // before a push always falls back to its mechanical summary in tests.
   if (config.autoCommitEnabled) {
     registerCommitMessageGenerator(new CommitMessageGenerator());
+  }
+
+  // Same reasoning again: unregistered everywhere else, so an update's patch
+  // notes always fall back to the raw commit list in tests and seed scripts.
+  if (config.updateEnabled) {
+    registerReleaseNotesGenerator(new ReleaseNotesGenerator());
   }
 
   configureAutoAdvance({

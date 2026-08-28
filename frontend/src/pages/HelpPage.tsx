@@ -9,6 +9,7 @@ const SECTIONS = [
   { id: 'troubleshooting', label: 'When it fails' },
   { id: 'ssh', label: 'Using SSH instead' },
   { id: 'server-settings', label: 'Server settings' },
+  { id: 'updating', label: 'Updating this app' },
 ];
 
 function Code({ children }: { children: React.ReactNode }) {
@@ -16,10 +17,11 @@ function Code({ children }: { children: React.ReactNode }) {
 }
 
 /**
- * In-app documentation. Today it covers exactly one thing — attaching a GitHub
- * remote to a project — because that's the only setup step that reaches outside
- * this app (a repo, a token, and a server restart) and can't be discovered from
- * the Git remote panel alone.
+ * In-app documentation. It covers the two things that can't be discovered from
+ * the UI they belong to: attaching a GitHub remote to a project (a repo, a
+ * token, and a server restart, all outside this app), and what actually happens
+ * when you press Update — which touches the server's own checkout and so
+ * deserves to be explained before it's trusted.
  */
 export function HelpPage() {
   const { hash } = useLocation();
@@ -466,6 +468,127 @@ export function HelpPage() {
                       Your token, under whatever name you chose in step 3. Add as many as you have repos; each project
                       names the one it uses.
                     </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="help-section" id="updating">
+            <h2>Updating this app</h2>
+            <p>
+              This server runs from a git checkout of its own source, and watches that checkout for changes. When new
+              commits appear on the branch it tracks, an <strong>Update available</strong> pill appears in the header;
+              the <Link to="/update">Update page</Link> shows what they change and offers to install them.
+            </p>
+
+            <h3>What pressing Update actually does</h3>
+            <ol>
+              <li>
+                <strong>Checks the preconditions.</strong> Anything that would make updating unsafe stops it here, with
+                the reason on the page. Nothing is touched.
+              </li>
+              <li>
+                <strong>Verifies the new code somewhere else first.</strong> The incoming commit is checked out into a
+                throwaway copy, and the type-check and frontend build run <em>there</em>. If either fails you get the
+                output, and this server keeps running exactly the code it was already running.
+              </li>
+              <li>
+                <strong>Installs dependencies, if the update changes any.</strong> This happens before the switch, not
+                after, so the server never restarts into code whose dependencies aren&apos;t on disk yet.
+              </li>
+              <li>
+                <strong>Fast-forwards, and restarts.</strong> Only now does the checkout move. The server reloads
+                itself; the page waits for it and then reports the outcome. Nothing that can fail happens after this
+                point.
+              </li>
+            </ol>
+            <p className="callout-info">
+              The update is always a <strong>fast-forward</strong> — this app will never merge, rebase, or force
+              anything in your checkout.
+            </p>
+
+            <h3>Why an update can be blocked</h3>
+            <ul>
+              <li>
+                <strong>Uncommitted changes</strong> in the server&apos;s checkout. Updating moves that repository, and
+                loose edits there would be at risk. Commit or stash them on the server.
+              </li>
+              <li>
+                <strong>Diverged history</strong> — the checkout has commits the update source doesn&apos;t, and vice
+                versa. There is no automatic answer to that, and any guess here would rewrite someone&apos;s work.
+                Reconcile it by hand on the server; this app will not.
+              </li>
+              <li>
+                <strong>A Claude stage is running.</strong> An update restarts the server, which kills the stage&apos;s
+                subprocess — it would come back needing a manual Resume. Wait for it to reach a review gate.
+              </li>
+            </ul>
+
+            <h3>Patch notes</h3>
+            <p>
+              The summary on the update page is written by Claude from the incoming commit messages, using the same
+              small model as the repo watcher, and it&apos;s cached so opening the page twice costs nothing. If that
+              call isn&apos;t available or fails, you get the raw commit list instead — the update itself is never
+              blocked by it.
+            </p>
+
+            <div className="help-table-wrap">
+              <table className="help-table">
+                <thead>
+                  <tr>
+                    <th>Setting</th>
+                    <th>Default</th>
+                    <th>What it does</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <span className="mono">MIRROR_REPO_PATH</span>
+                    </td>
+                    <td>—</td>
+                    <td>
+                      Absolute path to the checkout this server runs from. Unset means no update source, and the
+                      feature is off.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <span className="mono">MIRROR_BRANCH</span>
+                    </td>
+                    <td>
+                      <span className="mono">master</span>
+                    </td>
+                    <td>The branch updates are taken from.</td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <span className="mono">UPDATE_ENABLED</span>
+                    </td>
+                    <td>
+                      <span className="mono">true</span>
+                    </td>
+                    <td>Master switch. Set it to <Code>false</Code> to hide the pill and refuse every update.</td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <span className="mono">UPDATE_VERIFY_COMMANDS</span>
+                    </td>
+                    <td>type-check + frontend build</td>
+                    <td>
+                      Comma-separated commands that must all pass in the throwaway copy before the switch. Emptying it
+                      removes the safety net entirely.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <span className="mono">UPDATE_VERIFY_TIMEOUT_MS</span>
+                    </td>
+                    <td>
+                      <span className="mono">600000</span>
+                    </td>
+                    <td>How long verification may take before it&apos;s abandoned and the update refused.</td>
                   </tr>
                 </tbody>
               </table>

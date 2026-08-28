@@ -7,6 +7,8 @@ import { KnowledgeBasePage } from './pages/KnowledgeBasePage';
 import { IdeationPage } from './pages/IdeationPage';
 import { SubmitFeaturePage } from './pages/SubmitFeaturePage';
 import { HelpPage } from './pages/HelpPage';
+import { UpdatePage } from './pages/UpdatePage';
+import { UpdateBadge } from './components/UpdateBadge';
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, staleTime: 2000 } },
@@ -52,6 +54,9 @@ function App() {
               </span>
             </Link>
             <div className="row" style={{ gap: 'var(--space-3)' }}>
+              {/* Renders nothing when there's nothing waiting, so the header
+                  stays quiet on an up-to-date server. */}
+              <UpdateBadge />
               <Link to="/help" className="btn btn-ghost btn-sm">
                 Help
               </Link>
@@ -66,6 +71,7 @@ function App() {
               <Route path="/" element={<ProjectListPage />} />
               <Route path="/submit" element={<SubmitFeaturePage />} />
               <Route path="/help" element={<HelpPage />} />
+              <Route path="/update" element={<UpdatePage />} />
               <Route path="/projects/:id" element={<ProjectDetailPage />} />
               <Route path="/projects/:id/review" element={<ReviewPage />} />
               <Route path="/projects/:id/ideation" element={<IdeationPage />} />
