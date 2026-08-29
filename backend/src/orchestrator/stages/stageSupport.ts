@@ -1,4 +1,5 @@
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { cacheHitRate, ZERO_TOKEN_USAGE, type TokenUsage } from '../../claude/tokenUsage.js';
 import { eventBus } from '../../events/bus.js';
 import type { StageRunContext } from '../orchestrator.js';
 
@@ -44,14 +45,21 @@ export function resumeOptions(ctx: StageRunContext): Pick<Options, 'resume'> {
 
 export function publishCost(
   ctx: StageRunContext,
-  result: { costUsd: number; numTurns: number },
+  result: { costUsd: number; numTurns: number; tokens?: TokenUsage },
 ): void {
+  const tokens = result.tokens ?? ZERO_TOKEN_USAGE;
   eventBus.publish({
     type: 'cost',
     projectId: ctx.projectId,
     loopId: ctx.loopId,
     stage: ctx.stage,
-    data: { costUsd: result.costUsd, numTurns: result.numTurns },
+    // Additive: existing consumers read costUsd/numTurns and are unaffected.
+    data: {
+      costUsd: result.costUsd,
+      numTurns: result.numTurns,
+      tokens,
+      cacheHitRate: cacheHitRate(tokens),
+    },
   });
 }
 

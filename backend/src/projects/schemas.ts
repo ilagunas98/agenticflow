@@ -168,6 +168,21 @@ export const releaseNotesSubmissionSchema = z.object({
 });
 export type ReleaseNotesSubmission = z.infer<typeof releaseNotesSubmissionSchema>;
 
+/**
+ * The orientation map for a project's `code/` tree. Capture-only, like the
+ * suggestions and release-notes submissions: the generator renders it to
+ * markdown and the store persists it, so this schema exists purely to give
+ * Claude a shape to fill in.
+ */
+export const repoMapSubmissionSchema = z.object({
+  overview: z.string().min(1),
+  modules: z.array(z.object({ path: z.string().min(1), purpose: z.string().min(1) })).default([]),
+  entryPoints: z.array(z.string().min(1)).default([]),
+  conventions: z.array(z.string().min(1)).default([]),
+  gotchas: z.array(z.string().min(1)).default([]),
+});
+export type RepoMapSubmission = z.infer<typeof repoMapSubmissionSchema>;
+
 export const planSubmissionSchema = z.object({
   markdown: z.string().min(1),
   summary: z.string().min(1),

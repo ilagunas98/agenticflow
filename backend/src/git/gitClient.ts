@@ -50,6 +50,19 @@ export async function diffStat(cwd: string, sinceSha: string, toSha = 'HEAD'): P
   return gitClient(cwd).diff([`${sinceSha}..${toSha}`, '--stat']);
 }
 
+/**
+ * The `--stat` counterpart of `diffSince`: working tree vs `sinceSha`, honouring
+ * the same exclusions. `diffStat` can't express this — it takes two commits, and
+ * a stage's output lives in the working tree until something commits it.
+ */
+export async function diffStatSince(
+  cwd: string,
+  sinceSha: string,
+  excludePathspecs: string[] = [],
+): Promise<string> {
+  return gitClient(cwd).diff([sinceSha, '--stat', '--', '.', ...excludePathspecs.map((p) => `:!${p}`)]);
+}
+
 /** True once the repo has at least one commit — `revparse HEAD` throws on an empty repo. */
 export async function hasCommits(cwd: string): Promise<boolean> {
   try {
@@ -62,6 +75,21 @@ export async function hasCommits(cwd: string): Promise<boolean> {
 
 export async function hardResetTo(cwd: string, sha: string): Promise<void> {
   await gitClient(cwd).reset(['--hard', sha]);
+}
+
+/**
+ * `isClean` for background readers, using git's `--no-optional-locks`.
+ *
+ * A plain `git status` refreshes and may *write* `.git/index`, which takes
+ * `index.lock` — so a speculative background check can collide with a foreground
+ * write on the same repo (`hardResetTo` during an IMPLEMENTATION_REVIEW
+ * rejection, say) and fail it with "Unable to create index.lock". This flag
+ * exists for exactly that case: skip anything requiring a lock, at the cost of
+ * a possibly-staler stat cache, which a speculative caller does not care about.
+ */
+export async function isCleanReadOnly(cwd: string): Promise<boolean> {
+  const raw = await gitClient(cwd).raw(['--no-optional-locks', 'status', '--porcelain']);
+  return raw.trim().length === 0;
 }
 
 export async function isClean(cwd: string): Promise<boolean> {
@@ -81,6 +109,22 @@ export async function workingTreeFiles(cwd: string): Promise<string[]> {
   // renames arrive as "old -> new", so keep the destination path.
   const paths = status.files.map((f) => (f.path.includes(' -> ') ? (f.path.split(' -> ')[1] ?? f.path) : f.path));
   return [...new Set(paths)].sort();
+}
+
+/**
+ * Every file git tracks, repo-relative and sorted — `git ls-files`.
+ *
+ * Not to be confused with `workingTreeFiles` above, which reports only paths
+ * with *uncommitted* work. This is the whole checked-in tree, which is what a
+ * structural summary of the repository needs.
+ */
+export async function listTrackedFiles(cwd: string): Promise<string[]> {
+  const raw = await gitClient(cwd).raw(['ls-files']);
+  return raw
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .sort();
 }
 
 /** Stages everything (including deletions and untracked files) and commits it. Returns the new sha. */

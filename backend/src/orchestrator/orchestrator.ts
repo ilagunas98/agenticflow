@@ -3,6 +3,7 @@ import path from 'node:path';
 import { config } from '../config.js';
 import { getSession } from '../claude/sessionIndex.js';
 import { getSpend, recordSpend } from '../claude/spendLedger.js';
+import type { TokenUsage } from '../claude/tokenUsage.js';
 import { eventBus } from '../events/bus.js';
 import { hardResetTo } from '../git/gitClient.js';
 import * as paths from '../projects/paths.js';
@@ -12,6 +13,7 @@ import {
 } from '../projects/schemas.js';
 import { logger } from '../utils/logger.js';
 import { readFrontmatterDoc, writeFrontmatterDoc } from '../utils/markdown.js';
+import { triggerRepoMapRefresh } from '../claude/repoMapGenerator.js';
 import { triggerSuggestionScan } from '../watcher/suggestionGenerator.js';
 import { promoteAgentTeam, PromotionError } from './agentTeamPromotion.js';
 import {
@@ -71,6 +73,8 @@ export interface StageRunContext {
 export interface StageRunResult {
   summary: string;
   costUsd?: number;
+  /** Token counts for the run, accumulated into the spend ledger alongside cost. */
+  tokens?: TokenUsage;
 }
 
 export interface StageHandler {
@@ -120,7 +124,12 @@ export function getAutoAdvancePolicy(): AutoAdvancePolicy {
  * surface as an event and leave the stage `pending` for a human — never fail the
  * review call that triggered it, and never mark the stage failed when it hasn't run.
  */
-function scheduleAutoAdvance(projectId: string, state: PipelineState, trigger: string): void {
+function scheduleAutoAdvance(
+  projectId: string,
+  state: PipelineState,
+  trigger: string,
+  opts: { resumeIfAvailable?: boolean } = {},
+): void {
   if (!autoAdvancePolicy.enabled) return;
   if (!isClaudeStage(state.currentStage)) return;
   if (!canTransition(state.currentStatus, 'start')) return;
@@ -128,7 +137,10 @@ function scheduleAutoAdvance(projectId: string, state: PipelineState, trigger: s
   const { currentStage: stage, currentLoopId: loopId } = state;
   void (async () => {
     try {
-      await startStage(projectId, { maxConcurrent: autoAdvancePolicy.maxConcurrent });
+      await startStage(projectId, {
+        maxConcurrent: autoAdvancePolicy.maxConcurrent,
+        resumeIfAvailable: opts.resumeIfAvailable,
+      });
       logger.info({ projectId, loopId, stage, trigger }, 'auto-advanced into stage');
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
@@ -217,6 +229,14 @@ export interface StartStageOptions {
    * record a session id.
    */
   resume?: boolean;
+  /**
+   * Resume the stage's previous SDK session *if one exists*, cold-starting
+   * silently when it doesn't. Distinct from `resume`, which is the human Resume
+   * button and must keep erroring on a missing session so the operator is told
+   * why. Used by the rejection-retry path, where resuming is an optimisation and
+   * a missing session is unremarkable.
+   */
+  resumeIfAvailable?: boolean;
 }
 
 export interface ResumableInfo {
@@ -265,14 +285,14 @@ export async function startStage(
   await assertWithinBudget(projectId, state.currentLoopId, state.currentStage);
 
   let resumeSessionId: string | undefined;
-  if (opts.resume) {
+  if (opts.resume || opts.resumeIfAvailable) {
     const session = await getSession(projectId, state.currentLoopId, state.currentStage);
-    if (!session) {
+    if (!session && opts.resume) {
       throw new OrchestratorError(
         `No recorded SDK session for ${state.currentLoopId}/${state.currentStage}; start it fresh instead of resuming.`,
       );
     }
-    resumeSessionId = session.sdkSessionId;
+    resumeSessionId = session?.sdkSessionId;
   }
 
   const rejectionNotes = await readRejectionNotes(projectId, state.currentLoopId, state.currentStage);
@@ -320,7 +340,7 @@ export async function startStage(
     try {
       const result = await handler.run({ projectId, loopId, stage, rejectionNotes, resumeSessionId });
       if (result.costUsd !== undefined) {
-        await noteSpend(projectId, loopId, stage, result.costUsd);
+        await noteSpend(projectId, loopId, stage, result.costUsd, result.tokens);
       }
       await completeStage(projectId, result.summary);
     } catch (err) {
@@ -358,8 +378,14 @@ async function assertWithinBudget(projectId: string, loopId: string, stage: Stag
   }
 }
 
-async function noteSpend(projectId: string, loopId: string, stage: Stage, costUsd: number): Promise<void> {
-  const record = await recordSpend(projectId, loopId, stage, costUsd);
+async function noteSpend(
+  projectId: string,
+  loopId: string,
+  stage: Stage,
+  costUsd: number,
+  tokens?: TokenUsage,
+): Promise<void> {
+  const record = await recordSpend(projectId, loopId, stage, costUsd, tokens);
   const budgetKey = STAGE_BUDGET_KEYS[stage];
   if (!budgetKey) return;
   const { maxBudgetUsd } = config.stageBudgets[budgetKey];
@@ -374,6 +400,20 @@ async function noteSpend(projectId: string, loopId: string, stage: Stage, costUs
     logger.warn({ projectId, loopId, stage, spentUsd: record.costUsd, maxBudgetUsd }, 'stage budget exhausted');
   }
 }
+
+/**
+ * Stages whose rejection retry may resume the rejected session rather than
+ * cold-starting. Resuming skips re-sending the artifact and re-surveying the
+ * repo, which is the expensive half of a reject/redo cycle.
+ *
+ * IMPLEMENTATION is deliberately absent, and this is a correctness constraint
+ * rather than a preference: an IMPLEMENTATION_REVIEW rejection calls
+ * `revertImplementationCode`, which hard-resets `code/` back to the pre-stage
+ * sha *before* the retry starts. A resumed transcript would assert the existence
+ * of files git has just deleted, so the model would reason from a world that no
+ * longer exists. BUGFIX is absent because no review gate follows it.
+ */
+const RESUMABLE_REJECTION_RETRIES: ReadonlySet<Stage> = new Set<Stage>(['PLANNING', 'AGENT_DESIGN']);
 
 async function readRejectionNotes(
   projectId: string,
@@ -453,6 +493,13 @@ export async function completeStage(projectId: string, summary: string): Promise
   // loop. Fire-and-forget: speculative work must never stall the pipeline.
   if (config.suggestionsEnabled && (completedStage === 'IMPLEMENTATION' || completedStage === 'BUGFIX')) {
     triggerSuggestionScan(projectId);
+  }
+
+  // The orientation map every stage prompt starts from. Same trigger points and
+  // the same fire-and-forget contract — it makes the *next* loop's stages
+  // cheaper, so nothing may ever wait on it.
+  if (completedStage === 'IMPLEMENTATION' || completedStage === 'BUGFIX') {
+    triggerRepoMapRefresh(projectId);
   }
 
   return updated;
@@ -606,7 +653,16 @@ export async function applyReview(projectId: string, input: ApplyReviewInput): P
     data: { reviewDecision: input.status },
   });
 
-  scheduleAutoAdvance(projectId, updated, `${gateStage} ${input.status}`);
+  // A rejection that redoes the *same* stage can continue that stage's session:
+  // the artifact and the repo context are already in it, so the retry only needs
+  // the reviewer's feedback. A `rewindTo` moves to a different stage, whose
+  // recorded session belongs to an unrelated earlier run — never resume that.
+  const resumeIfAvailable =
+    input.status === 'rejected' &&
+    !input.rewindTo &&
+    RESUMABLE_REJECTION_RETRIES.has(nextStage);
+
+  scheduleAutoAdvance(projectId, updated, `${gateStage} ${input.status}`, { resumeIfAvailable });
 
   return updated;
 }

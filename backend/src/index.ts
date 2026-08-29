@@ -9,6 +9,7 @@ import {
   registerReleaseNotesGenerator,
   ReleaseNotesGenerator,
 } from './claude/releaseNotesGenerator.js';
+import { registerRepoMapGenerator, RepoMapGenerator } from './claude/repoMapGenerator.js';
 import { AgentDesignStageHandler } from './orchestrator/stages/agentDesign.js';
 import { BugfixStageHandler } from './orchestrator/stages/bugfix.js';
 import { ImplementationStageHandler } from './orchestrator/stages/implementation.js';
@@ -42,6 +43,12 @@ async function main(): Promise<void> {
   // notes always fall back to the raw commit list in tests and seed scripts.
   if (config.updateEnabled) {
     registerReleaseNotesGenerator(new ReleaseNotesGenerator());
+  }
+
+  // And again: unregistered everywhere else, so tests and seed scripts always
+  // get the deterministic mechanical repo map rather than a Claude call.
+  if (config.repoMapEnabled) {
+    registerRepoMapGenerator(new RepoMapGenerator());
   }
 
   configureAutoAdvance({

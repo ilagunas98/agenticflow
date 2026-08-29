@@ -18,6 +18,7 @@ export class PlanningStageHandler implements StageHandler {
     const project = await getProject(ctx.projectId);
     const { systemPrompt, userPrompt } = await assemblePlanningContext(project, ctx.loopId, {
       rejectionNotes: ctx.rejectionNotes,
+      resumed: Boolean(ctx.resumeSessionId),
     });
 
     const submissionsServer = buildSubmissionsServer({ projectId: ctx.projectId, loopId: ctx.loopId });
@@ -34,6 +35,11 @@ export class PlanningStageHandler implements StageHandler {
         permissionMode: 'dontAsk',
         maxTurns: config.stageBudgets.PLANNING.maxTurns,
         mcpServers: { submissions: submissionsServer },
+        // Only project-scoped settings. Omitting this loads the *operator's*
+        // ~/.claude settings into every run, which makes a stage's prompt depend
+        // on which machine the server happens to run on and silently invalidates
+        // the shared cache prefix.
+        settingSources: ['project' as const],
         ...resumeOptions(ctx),
       },
       onMessage: streamToEventBus(ctx),
@@ -49,6 +55,7 @@ export class PlanningStageHandler implements StageHandler {
     return {
       summary: `Plan submitted ${runSuffix(result, Boolean(ctx.resumeSessionId))}`,
       costUsd: result.costUsd,
+      tokens: result.tokens,
     };
   }
 }

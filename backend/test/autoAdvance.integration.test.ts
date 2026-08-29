@@ -24,6 +24,8 @@ const PROJECT_ID = 'test-auto-advance-app';
 
 /** Records that a stage ran, and performs its submission tool's file side effect. */
 const runs: string[] = [];
+/** The `resume` option each run was started with — undefined for a cold start. */
+const resumedWith: Array<string | undefined> = [];
 
 function resultSuccess(sessionId: string) {
   return {
@@ -62,8 +64,9 @@ const planningFn: QueryFn = async function* () {
   yield resultSuccess('fake-planning');
 };
 
-const agentDesignFn: QueryFn = async function* () {
+const agentDesignFn: QueryFn = async function* ({ options }) {
   runs.push('AGENT_DESIGN');
+  resumedWith.push(options?.resume);
   const loopId = await currentLoopId();
   const agent = {
     name: 'auto-agent',
@@ -89,8 +92,11 @@ const agentDesignFn: QueryFn = async function* () {
   yield resultSuccess('fake-agent-design');
 };
 
-const implementationFn: QueryFn = async function* () {
+const implementationResumedWith: Array<string | undefined> = [];
+
+const implementationFn: QueryFn = async function* ({ options }) {
   runs.push('IMPLEMENTATION');
+  implementationResumedWith.push(options?.resume);
   const loopId = await currentLoopId();
   await fs.mkdir(paths.implementationDir(PROJECT_ID, loopId), { recursive: true });
   await fs.writeFile(
@@ -200,6 +206,14 @@ describe('Auto-advance: chaining stages without a manual Start', () => {
     expect(runs).toEqual(['PLANNING', 'AGENT_DESIGN', 'AGENT_DESIGN']);
   });
 
+  it('resumes that redo rather than paying to re-orient from scratch', async () => {
+    // AGENT_DESIGN is on the resumable allowlist, so the retry continues the
+    // rejected run's session instead of cold-starting: the first run had nothing
+    // to resume, the redo resumes what the first run recorded.
+    expect(resumedWith[0]).toBeUndefined();
+    expect(resumedWith[1]).toBe('fake-agent-design');
+  });
+
   it('carries the rest of the loop through to IDEATION on two more approvals', async () => {
     const approve = async () => {
       const res = await app.inject({
@@ -213,6 +227,15 @@ describe('Auto-advance: chaining stages without a manual Start', () => {
     await approve(); // AGENT_DESIGN_REVIEW -> promotion -> IMPLEMENTATION
     await waitForStage('IMPLEMENTATION_REVIEW');
 
+    // Reject once, to exercise the stage that must NOT resume.
+    const rejected = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${PROJECT_ID}/stage/review`,
+      payload: { status: 'rejected', notes: 'Try again.' },
+    });
+    expect(rejected.statusCode).toBe(200);
+    await waitForStage('IMPLEMENTATION_REVIEW');
+
     await approve(); // IMPLEMENTATION_REVIEW -> BUGFIX -> loop close
     await waitForStage('IDEATION');
 
@@ -221,8 +244,15 @@ describe('Auto-advance: chaining stages without a manual Start', () => {
       'AGENT_DESIGN',
       'AGENT_DESIGN',
       'IMPLEMENTATION',
+      'IMPLEMENTATION',
       'BUGFIX',
     ]);
+
+    // Both Implementation runs cold-started. Resuming here would be a
+    // correctness bug, not merely a preference: an IMPLEMENTATION_REVIEW
+    // rejection hard-resets code/ back to the pre-stage sha before the retry
+    // begins, so a resumed transcript would assert files git has just deleted.
+    expect(implementationResumedWith).toEqual([undefined, undefined]);
 
     // A closed loop parks on IDEATION rather than auto-picking the next idea —
     // choosing what to build next stays a human decision.

@@ -21,6 +21,7 @@ export class AgentDesignStageHandler implements StageHandler {
     const project = await getProject(ctx.projectId);
     const { systemPrompt, userPrompt } = await assembleAgentDesignContext(project, ctx.loopId, {
       rejectionNotes: ctx.rejectionNotes,
+      resumed: Boolean(ctx.resumeSessionId),
     });
 
     const submissionsServer = buildAgentTeamSubmissionServer({ projectId: ctx.projectId, loopId: ctx.loopId });
@@ -37,6 +38,11 @@ export class AgentDesignStageHandler implements StageHandler {
         permissionMode: 'dontAsk',
         maxTurns: config.stageBudgets.AGENT_DESIGN.maxTurns,
         mcpServers: { submissions: submissionsServer },
+        // Only project-scoped settings. Omitting this loads the *operator's*
+        // ~/.claude settings into every run, which makes a stage's prompt depend
+        // on which machine the server happens to run on and silently invalidates
+        // the shared cache prefix.
+        settingSources: ['project' as const],
         ...resumeOptions(ctx),
       },
       onMessage: streamToEventBus(ctx),
@@ -52,6 +58,7 @@ export class AgentDesignStageHandler implements StageHandler {
     return {
       summary: `Agent team submitted ${runSuffix(result, Boolean(ctx.resumeSessionId))}`,
       costUsd: result.costUsd,
+      tokens: result.tokens,
     };
   }
 }

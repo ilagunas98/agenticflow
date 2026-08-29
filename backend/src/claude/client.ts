@@ -1,5 +1,6 @@
 import { query as sdkQuery, type Options, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '../utils/logger.js';
+import { summarizeModelUsage, type TokenUsage } from './tokenUsage.js';
 
 export type QueryFn = (params: {
   prompt: string;
@@ -16,6 +17,13 @@ export interface RunQueryResult {
   sessionId: string;
   costUsd: number;
   numTurns: number;
+  /**
+   * Token counts for this invocation, summed across models. Carried alongside
+   * `costUsd` because cost alone can't distinguish a prompt that got cheaper
+   * from one that merely hit the cache — the cache fields are what make a
+   * context-efficiency change verifiable rather than asserted.
+   */
+  tokens: TokenUsage;
   resultText: string;
   messages: SDKMessage[];
 }
@@ -48,14 +56,21 @@ export class ClaudeClient {
 
       if (message.type === 'result') {
         if (message.subtype === 'success') {
+          const tokens = summarizeModelUsage(message.modelUsage, message.usage);
           logger.info(
-            { sessionId: message.session_id, costUsd: message.total_cost_usd, turns: message.num_turns },
+            {
+              sessionId: message.session_id,
+              costUsd: message.total_cost_usd,
+              turns: message.num_turns,
+              ...tokens,
+            },
             'claude query completed',
           );
           return {
             sessionId: message.session_id,
             costUsd: message.total_cost_usd,
             numTurns: message.num_turns,
+            tokens,
             resultText: message.result,
             messages,
           };

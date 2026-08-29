@@ -1,7 +1,24 @@
 import fs from 'node:fs/promises';
+import { SYSTEM_PROMPT_DYNAMIC_BOUNDARY } from '@anthropic-ai/claude-agent-sdk';
+import { ensureRepoMap } from '../knowledge/repoMap.js';
 import * as paths from '../projects/paths.js';
 import type { Project } from '../projects/schemas.js';
-import { agentTeamManifestSchema, reviewDecisionSchema } from '../projects/schemas.js';
+import {
+  agentTeamManifestSchema,
+  implementationCompletionSchema,
+  reviewDecisionSchema,
+} from '../projects/schemas.js';
+import {
+  MAX_INLINE_DIFF_CHARS,
+  MAX_INLINE_PLAN_CHARS,
+  truncateForPrompt,
+} from './promptBudget.js';
+import {
+  joinSections,
+  knowledgeSection,
+  projectSection,
+  rejectionSection,
+} from './promptSections.js';
 
 async function readIfExists(p: string): Promise<string | undefined> {
   try {
@@ -11,58 +28,114 @@ async function readIfExists(p: string): Promise<string | undefined> {
   }
 }
 
-export interface PlanningContext {
-  systemPrompt: string;
-  userPrompt: string;
+/**
+ * Every stage's system prompt is built as `[static, BOUNDARY, ...dynamic]`.
+ *
+ * Blocks before the marker are eligible for cross-session prompt caching, so
+ * "static" here means byte-identical across every loop *and every project on
+ * this server* — the role paragraph, the tool contract, the repo-map usage rule.
+ * A project name, loop id, sha, or digest placed before the boundary silently
+ * poisons the shared prefix for everyone, so the split is enforced by keeping
+ * all the volatile builders in `promptSections.ts` and only ever passing their
+ * output to `dynamic`.
+ *
+ * Worth knowing: caching has a model-dependent *minimum* cacheable prefix (512
+ * tokens on Opus 5, more on smaller models). These static blocks may sit under
+ * it, in which case the marker is inert rather than wrong — the token
+ * instrumentation on the spend ledger is what tells you which.
+ */
+function withCacheBoundary(staticPrefix: string, ...dynamic: Array<string | undefined | false>): string[] {
+  const tail = joinSections(...dynamic);
+  return tail ? [staticPrefix, SYSTEM_PROMPT_DYNAMIC_BOUNDARY, tail] : [staticPrefix];
 }
 
 /**
+ * Told to every stage, in place of the old "you have read-only access to the
+ * codebase to understand its current state". Without this instruction the map is
+ * pure added cost: the model reads it *and* sweeps the tree anyway.
+ */
+const REPO_MAP_INSTRUCTION =
+  'A map of this codebase is included below. Start from it. It is a summary, not the source of truth — ' +
+  'use Read/Grep/Glob only to verify a specific claim it makes or to fill a gap it leaves, naming the file ' +
+  'you need rather than re-surveying the tree. Do not enumerate the repository from scratch.';
+
+function repoMapSection(map: string | undefined): string | undefined {
+  if (!map) return undefined;
+  return `## Repository map\n\n${map}`;
+}
+
+/**
+ * A stage retried after a rejection resumes its recorded SDK session, so the
+ * artifact it produced and the context it gathered are already in the
+ * conversation. Re-sending them would pay full price for something the model is
+ * already holding, so a resumed run gets the reviewer's feedback as a new turn
+ * and nothing else.
+ */
+function revisionTurn(artifact: string, notes: string | undefined, submitTool: string): string {
+  const feedback = notes
+    ? `A human reviewer rejected the ${artifact} you just produced, with this feedback:\n\n${notes}`
+    : `A human reviewer rejected the ${artifact} you just produced.`;
+  return `${feedback}\n\nRevise it to address the feedback directly, then call ${submitTool} again. You already have the full context from earlier in this session — do not re-read the repository from scratch.`;
+}
+
+export interface StageContextOptions {
+  rejectionNotes?: string;
+  /** True when this run continues the rejected run's SDK session. */
+  resumed?: boolean;
+}
+
+// --- Planning ---------------------------------------------------------------
+
+export interface PlanningContext {
+  systemPrompt: string[];
+  userPrompt: string;
+}
+
+const PLANNING_STATIC =
+  'You are the Planning stage of an automated project pipeline. Your job is to read the idea you are given ' +
+  'and produce a clear, actionable implementation plan for it. When your plan is complete, call the ' +
+  '`submit_plan` tool exactly once — that is the only way to end this stage. Do not attempt to write or edit ' +
+  'any files yourself; planning stages never modify code.\n\n' +
+  REPO_MAP_INSTRUCTION;
+
+/**
  * Assembles the Planning stage's context from files already on disk: the
- * loop's idea, the knowledge digest, the previous loop's bugfix report (if
- * any), and the project's own description/tech stack.
+ * loop's idea, the repo map, the knowledge digest, the previous loop's bugfix
+ * report (if any), and the project's own description/tech stack.
  */
 export async function assemblePlanningContext(
   project: Project,
   loopId: string,
-  opts: { rejectionNotes?: string } = {},
+  opts: StageContextOptions = {},
 ): Promise<PlanningContext> {
-  const ideaMd = await readIfExists(paths.loopIdeaPath(project.id, loopId));
-  const knowledgeIndex = await readIfExists(paths.knowledgeIndexPath(project.id));
+  const [ideaMd, knowledgeIndex, repoMap] = await Promise.all([
+    readIfExists(paths.loopIdeaPath(project.id, loopId)),
+    readIfExists(paths.knowledgeIndexPath(project.id)),
+    ensureRepoMap(project.id),
+  ]);
 
   const loopNumber = Number.parseInt(loopId.replace('loop-', ''), 10);
   let priorBugfixReport: string | undefined;
   if (loopNumber > 1) {
     const priorLoopId = `loop-${String(loopNumber - 1).padStart(4, '0')}`;
-    priorBugfixReport = await readIfExists(
-      `${paths.bugfixDir(project.id, priorLoopId)}/report.md`,
-    );
+    priorBugfixReport = await readIfExists(paths.bugfixReportPath(project.id, priorLoopId));
   }
 
-  const sections: string[] = [
-    'You are the Planning stage of an automated project pipeline. Your job is to read the idea ' +
-      'below and produce a clear, actionable implementation plan for it. You have read-only access ' +
-      'to the project codebase to understand its current state before planning. When your plan is ' +
-      `complete, call the \`submit_plan\` tool exactly once — that is the only way to end this stage. ` +
-      'Do not attempt to write or edit any files yourself; planning stages never modify code.',
-    `## Project\n\n**${project.name}**\n\n${project.description}${
-      project.techStack ? `\n\nTech stack: ${project.techStack}` : ''
-    }`,
-  ];
+  const systemPrompt = withCacheBoundary(
+    PLANNING_STATIC,
+    projectSection(project),
+    repoMapSection(repoMap),
+    knowledgeSection(knowledgeIndex),
+    priorBugfixReport && `## Previous loop's bug-fix report\n\n${priorBugfixReport}`,
+    // On a resumed retry the notes lead the new turn instead, so they are not
+    // also pinned into the system prompt.
+    !opts.resumed && rejectionSection('plan', opts.rejectionNotes),
+  );
 
-  if (knowledgeIndex) {
-    sections.push(`## Accumulated knowledge from prior loops\n\n${knowledgeIndex}`);
-  }
-  if (priorBugfixReport) {
-    sections.push(`## Previous loop's bug-fix report\n\n${priorBugfixReport}`);
-  }
-  if (opts.rejectionNotes) {
-    sections.push(
-      `## Your previous plan was rejected\n\nA human reviewer rejected your last plan for this loop with ` +
-        `this feedback — address it directly in your revised plan:\n\n${opts.rejectionNotes}`,
-    );
+  if (opts.resumed) {
+    return { systemPrompt, userPrompt: revisionTurn('plan', opts.rejectionNotes, 'submit_plan') };
   }
 
-  const systemPrompt = sections.join('\n\n---\n\n');
   const userPrompt = ideaMd
     ? `Here is the idea to plan for this loop:\n\n${ideaMd}\n\nProduce a plan and submit it via submit_plan.`
     : 'No idea file was found on disk for this loop. Report this via submit_plan risks/openQuestions rather than guessing.';
@@ -70,56 +143,64 @@ export async function assemblePlanningContext(
   return { systemPrompt, userPrompt };
 }
 
+// --- Agent Design -----------------------------------------------------------
+
 export interface AgentDesignContext {
-  systemPrompt: string;
+  systemPrompt: string[];
   userPrompt: string;
 }
 
+const AGENT_DESIGN_STATIC =
+  'You are the Agent Design stage of an automated project pipeline. Your job is to design a team of ' +
+  'specialized Claude Code subagents to implement the approved plan you are given. Each agent you design ' +
+  'becomes a real, standard Claude Code subagent definition (the same `.claude/agents/*.md` format a human ' +
+  "would hand-author) — the `description` field is what Claude's automatic delegation matches against, so " +
+  'write it as a clear, specific natural-language trigger for when that agent should be used. Assign each ' +
+  'agent a least-privilege `tools` list for its role (e.g. a reviewer or test-runner role should not get ' +
+  'Write/Edit; only agents that need to change code should get Write/Edit/Bash). When your team design is ' +
+  'complete, call the `submit_agent_team` tool exactly once — that is the only way to end this stage. Do not ' +
+  'write or edit any files yourself.\n\n' +
+  REPO_MAP_INSTRUCTION;
+
 /**
- * Assembles the Agent Design stage's context: the approved plan, the knowledge
- * digest, and instructions on the standard subagent frontmatter shape and
- * least-privilege tool philosophy (plan §5).
+ * Assembles the Agent Design stage's context: the approved plan, the repo map,
+ * the knowledge digest, and instructions on the standard subagent frontmatter
+ * shape and least-privilege tool philosophy (plan §5).
  */
 export async function assembleAgentDesignContext(
   project: Project,
   loopId: string,
-  opts: { rejectionNotes?: string } = {},
+  opts: StageContextOptions = {},
 ): Promise<AgentDesignContext> {
-  const planMd = await readIfExists(paths.planMdPath(project.id, loopId));
-  const knowledgeIndex = await readIfExists(paths.knowledgeIndexPath(project.id));
+  const [planMd, knowledgeIndex, repoMap] = await Promise.all([
+    readIfExists(paths.planMdPath(project.id, loopId)),
+    readIfExists(paths.knowledgeIndexPath(project.id)),
+    ensureRepoMap(project.id),
+  ]);
 
-  const sections: string[] = [
-    'You are the Agent Design stage of an automated project pipeline. Your job is to design a team of ' +
-      'specialized Claude Code subagents to implement the approved plan below. Each agent you design becomes ' +
-      'a real, standard Claude Code subagent definition (the same `.claude/agents/*.md` format a human would ' +
-      'hand-author) — the `description` field is what Claude\'s automatic delegation matches against, so write ' +
-      'it as a clear, specific natural-language trigger for when that agent should be used. Assign each agent a ' +
-      'least-privilege `tools` list for its role (e.g. a reviewer or test-runner role should not get Write/Edit; ' +
-      'only agents that need to change code should get Write/Edit/Bash). You have read-only access to the ' +
-      'project codebase to inform your design. When your team design is complete, call the `submit_agent_team` ' +
-      'tool exactly once — that is the only way to end this stage. Do not write or edit any files yourself.',
-    `## Project\n\n**${project.name}**\n\n${project.description}${
-      project.techStack ? `\n\nTech stack: ${project.techStack}` : ''
-    }`,
-  ];
+  const systemPrompt = withCacheBoundary(
+    AGENT_DESIGN_STATIC,
+    projectSection(project),
+    repoMapSection(repoMap),
+    knowledgeSection(knowledgeIndex),
+    !opts.resumed && rejectionSection('agent team design', opts.rejectionNotes),
+  );
 
-  if (knowledgeIndex) {
-    sections.push(`## Accumulated knowledge from prior loops\n\n${knowledgeIndex}`);
-  }
-  if (opts.rejectionNotes) {
-    sections.push(
-      `## Your previous agent team design was rejected\n\nA human reviewer rejected your last team design for ` +
-        `this loop with this feedback — address it directly in your revised design:\n\n${opts.rejectionNotes}`,
-    );
+  if (opts.resumed) {
+    return {
+      systemPrompt,
+      userPrompt: revisionTurn('agent team design', opts.rejectionNotes, 'submit_agent_team'),
+    };
   }
 
-  const systemPrompt = sections.join('\n\n---\n\n');
   const userPrompt = planMd
-    ? `Here is the approved plan to design an implementation team for:\n\n${planMd}\n\nDesign a subagent team and submit it via submit_agent_team.`
+    ? `Here is the approved plan to design an implementation team for:\n\n${truncateForPrompt(planMd, MAX_INLINE_PLAN_CHARS, 'plan')}\n\nDesign a subagent team and submit it via submit_agent_team.`
     : 'No approved plan was found on disk for this loop. Report this via a minimal single-agent team with a clear rationale rather than guessing at a design.';
 
   return { systemPrompt, userPrompt };
 }
+
+// --- Implementation ---------------------------------------------------------
 
 export interface ImplementationContext {
   systemPromptAppend: string;
@@ -128,99 +209,134 @@ export interface ImplementationContext {
 
 /**
  * Assembles the Implementation stage's context. Unlike the other stages, this
- * one is appended to Claude Code's own default system prompt (`preset: 'claude_code'`)
- * rather than fully replacing it, since this is genuine coding work that benefits
- * from Claude Code's baseline conventions-awareness.
+ * one is appended to Claude Code's own default system prompt (`preset:
+ * 'claude_code'`) rather than fully replacing it, since this is genuine coding
+ * work that benefits from Claude Code's baseline conventions-awareness. The
+ * preset is the cacheable prefix here, which is why it also sets
+ * `excludeDynamicSections` — see implementation.ts.
  */
 export async function assembleImplementationContext(
   project: Project,
   loopId: string,
-  opts: { rejectionNotes?: string } = {},
+  opts: StageContextOptions = {},
 ): Promise<ImplementationContext> {
-  const planMd = await readIfExists(paths.planMdPath(project.id, loopId));
+  const [planMd, manifestRaw, knowledgeIndex, repoMap] = await Promise.all([
+    readIfExists(paths.planMdPath(project.id, loopId)),
+    readIfExists(paths.agentTeamManifestPath(project.id, loopId)),
+    readIfExists(paths.knowledgeIndexPath(project.id)),
+    ensureRepoMap(project.id),
+  ]);
 
   let orchestrationNotes: string | undefined;
-  const manifestRaw = await readIfExists(paths.agentTeamManifestPath(project.id, loopId));
   if (manifestRaw) {
     const manifest = agentTeamManifestSchema.parse(JSON.parse(manifestRaw));
     orchestrationNotes = manifest.orchestrationNotes || undefined;
   }
 
-  const sections: string[] = [
+  const systemPromptAppend = joinSections(
     'You are the Implementation stage of an automated project pipeline, running unattended. Implement the ' +
-      'approved plan below in this repository. A team of specialized subagents has already been designed and ' +
-      'promoted to `.claude/agents/` for this repo — delegate to them via the Agent tool where their described ' +
-      'role fits, rather than doing everything in the main thread yourself. When implementation is complete, ' +
-      'call the `mark_implementation_complete` tool exactly once — that is the only way to end this stage.',
-  ];
-  if (orchestrationNotes) {
-    sections.push(`## Delegation guidance from Agent Design\n\n${orchestrationNotes}`);
-  }
-  if (opts.rejectionNotes) {
-    sections.push(
-      `## Your previous implementation attempt was rejected\n\nA human reviewer rejected your last implementation ` +
-        `for this loop with this feedback — address it directly:\n\n${opts.rejectionNotes}`,
-    );
-  }
+      'approved plan you are given in this repository. A team of specialized subagents has already been ' +
+      'designed and promoted to `.claude/agents/` for this repo — delegate to them via the Agent tool where ' +
+      'their described role fits, rather than doing everything in the main thread yourself. When ' +
+      'implementation is complete, call the `mark_implementation_complete` tool exactly once — that is the ' +
+      'only way to end this stage.\n\n' +
+      REPO_MAP_INSTRUCTION,
+    projectSection(project),
+    repoMapSection(repoMap),
+    knowledgeSection(knowledgeIndex),
+    orchestrationNotes && `## Delegation guidance from Agent Design\n\n${orchestrationNotes}`,
+    rejectionSection('implementation', opts.rejectionNotes),
+  );
 
-  const systemPromptAppend = sections.join('\n\n---\n\n');
   const userPrompt = planMd
-    ? `Here is the approved plan to implement:\n\n${planMd}\n\nImplement it, then call mark_implementation_complete.`
+    ? `Here is the approved plan to implement:\n\n${truncateForPrompt(planMd, MAX_INLINE_PLAN_CHARS, 'plan')}\n\nImplement it, then call mark_implementation_complete.`
     : 'No approved plan was found on disk for this loop. Report this via mark_implementation_complete knownIssues rather than guessing at scope.';
 
   return { systemPromptAppend, userPrompt };
 }
 
+// --- Bug Fix / Learning -----------------------------------------------------
+
 export interface BugfixContext {
-  systemPrompt: string;
+  systemPrompt: string[];
   userPrompt: string;
 }
 
+const BUGFIX_STATIC =
+  'You are the Bug Fix / Learning stage of an automated project pipeline. Review the implementation you are ' +
+  'given (and any human reviewer feedback), fix any bugs or issues, and then extract learnings worth ' +
+  'remembering for future loops of this project. You have full read/write/bash access to the repository. ' +
+  'When you are done, call the `submit_learnings` tool exactly once — that is the only way to end this ' +
+  'stage.\n\n' +
+  REPO_MAP_INSTRUCTION;
+
 /**
- * Assembles the Bug Fix / Learning stage's context: the implementation diff,
- * the human reviewer's feedback from IMPLEMENTATION_REVIEW, and the knowledge digest.
+ * Assembles the Bug Fix / Learning stage's context.
+ *
+ * The stable half (role, project, repo map, knowledge) stays in the system
+ * prompt; everything about *this loop's* change — what Implementation reported,
+ * the diffstat, the diff, the reviewer's notes — goes in the user prompt. That
+ * ordering is deliberate on both counts: volatile content belongs after the last
+ * cache breakpoint, and the diff was previously inlined untruncated into the
+ * system prompt, which is the single largest prompt in the pipeline.
  */
 export async function assembleBugfixContext(
   project: Project,
   loopId: string,
-  opts: { rejectionNotes?: string } = {},
 ): Promise<BugfixContext> {
-  const changesDiff = await readIfExists(paths.implementationChangesDiffPath(project.id, loopId));
-  const knowledgeIndex = await readIfExists(paths.knowledgeIndexPath(project.id));
+  const [changesDiff, changesStat, completionRaw, knowledgeIndex, repoMap, reviewRaw] =
+    await Promise.all([
+      readIfExists(paths.implementationChangesDiffPath(project.id, loopId)),
+      readIfExists(paths.implementationChangesStatPath(project.id, loopId)),
+      readIfExists(paths.implementationCompletionPath(project.id, loopId)),
+      readIfExists(paths.knowledgeIndexPath(project.id)),
+      ensureRepoMap(project.id),
+      readIfExists(paths.implementationReviewPath(project.id, loopId)),
+    ]);
 
   let reviewNotes: string | undefined;
-  const reviewRaw = await readIfExists(paths.implementationReviewPath(project.id, loopId));
   if (reviewRaw) {
-    const review = reviewDecisionSchema.parse(JSON.parse(reviewRaw));
-    reviewNotes = review.notes;
+    reviewNotes = reviewDecisionSchema.parse(JSON.parse(reviewRaw)).notes;
   }
 
-  const sections: string[] = [
-    'You are the Bug Fix / Learning stage of an automated project pipeline. Review the implementation diff ' +
-      'below (and any human reviewer feedback), fix any bugs or issues, and then extract learnings worth ' +
-      'remembering for future loops of this project. You have full read/write/bash access to the repository. ' +
-      'When you are done, call the `submit_learnings` tool exactly once — that is the only way to end this stage.',
-    `## Project\n\n**${project.name}**\n\n${project.description}`,
-  ];
-  if (reviewNotes) {
-    sections.push(`## Human reviewer feedback on the implementation\n\n${reviewNotes}`);
-  }
-  if (changesDiff) {
-    sections.push(`## Implementation diff for this loop\n\n\`\`\`diff\n${changesDiff}\n\`\`\``);
-  }
-  if (knowledgeIndex) {
-    sections.push(`## Accumulated knowledge from prior loops\n\n${knowledgeIndex}`);
-  }
-  if (opts.rejectionNotes) {
-    sections.push(
-      `## Your previous bug-fix attempt was rejected\n\nA human reviewer rejected your last submission for this ` +
-        `loop with this feedback — address it directly:\n\n${opts.rejectionNotes}`,
-    );
+  // Implementation already wrote a structured account of what it did. Reading it
+  // back is far cheaper than making this stage re-derive intent from raw diff
+  // text — but it is best-effort: a stage that failed after writing the diff
+  // leaves no completion.json, and the diff alone must still work.
+  let completionSection: string | undefined;
+  if (completionRaw) {
+    try {
+      const completion = implementationCompletionSchema.parse(JSON.parse(completionRaw));
+      const parts = [`**Summary:** ${completion.summary}`];
+      if (completion.knownIssues.length) {
+        parts.push(`**Known issues it flagged:**\n${completion.knownIssues.map((i) => `- ${i}`).join('\n')}`);
+      }
+      if (completion.filesTouched.length) {
+        parts.push(`**Files it reports touching:**\n${completion.filesTouched.map((f) => `- \`${f}\``).join('\n')}`);
+      }
+      completionSection = `## What the Implementation stage reported\n\n${parts.join('\n\n')}`;
+    } catch {
+      completionSection = undefined;
+    }
   }
 
-  const systemPrompt = sections.join('\n\n---\n\n');
-  const userPrompt =
-    'Review the implementation, fix any bugs you find, and submit your fixes summary and learnings via submit_learnings.';
+  const systemPrompt = withCacheBoundary(
+    BUGFIX_STATIC,
+    projectSection(project),
+    repoMapSection(repoMap),
+    knowledgeSection(knowledgeIndex),
+  );
+
+  const userPrompt = joinSections(
+    completionSection,
+    // Uncapped on purpose: the stat is small and is the one thing guaranteed to
+    // describe the *whole* change even when the diff body below is truncated.
+    changesStat && `## Files changed\n\n\`\`\`\n${changesStat.trim()}\n\`\`\``,
+    changesDiff &&
+      `## Implementation diff for this loop\n\n\`\`\`diff\n${truncateForPrompt(changesDiff, MAX_INLINE_DIFF_CHARS, 'diff')}\n\`\`\``,
+    reviewNotes && `## Human reviewer feedback on the implementation\n\n${reviewNotes}`,
+    'Review the implementation, fix any bugs you find, and submit your fixes summary and learnings via submit_learnings.',
+  );
 
   return { systemPrompt, userPrompt };
 }
