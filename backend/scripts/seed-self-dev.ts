@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import simpleGit from 'simple-git';
+import { ensureCommitIdentity } from '../src/git/gitClient.js';
 import { loadState } from '../src/orchestrator/pipelineStore.js';
 import * as paths from '../src/projects/paths.js';
 import { createProject, projectExists } from '../src/projects/projectStore.js';
@@ -108,8 +109,13 @@ async function main(): Promise<void> {
     console.log(`Created project "${PROJECT_ID}"`);
 
     // createProject ran `git init` here; a clone needs the directory empty.
+    // Removing it also discards the repo-local commit identity createProject
+    // set, and a clone inherits none — so re-apply it, or every commit into the
+    // dev copy fails with "Author identity unknown" on a host with no global
+    // git user (agent-team promotion is the first one that usually hits it).
     await fs.rm(codeDir, { recursive: true, force: true });
     await simpleGit().clone(repoRoot, codeDir, ['--branch', branch]);
+    await ensureCommitIdentity(codeDir);
     console.log(`Cloned this repo's history into ${codeDir}`);
   }
 

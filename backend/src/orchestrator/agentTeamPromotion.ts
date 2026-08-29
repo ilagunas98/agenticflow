@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { gitClient, isClean } from '../git/gitClient.js';
+import { ensureCommitIdentity, gitClient, isClean } from '../git/gitClient.js';
 import * as paths from '../projects/paths.js';
 import { logger } from '../utils/logger.js';
 
@@ -94,6 +94,9 @@ export async function promoteAgentTeam(projectId: string, loopId: string): Promi
     return { committed: false, filesWritten, filesRemoved };
   }
 
+  // This commit runs synchronously inside applyReview: without an identity it
+  // throws, and the review-gate transition fails with it.
+  await ensureCommitIdentity(codeDir);
   const commitResult = await git.commit(`chore: update agent team for loop ${loopNumber(loopId)}`);
   logger.info(
     { projectId, loopId, sha: commitResult.commit, filesWritten, filesRemoved },
