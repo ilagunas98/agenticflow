@@ -31,8 +31,10 @@ function arcPath(cx: number, cy: number, r: number, startDeg: number, endDeg: nu
 }
 
 export interface LoopRingProps {
-  currentStage: Stage;
-  currentStatus: StageStatus;
+  /** Widened from Stage: ProjectSummary types this as a plain string. */
+  currentStage: Stage | string;
+  /** Null before a project has ever run a stage. */
+  currentStatus: StageStatus | null;
   size?: number;
   /** Rendered in the middle. Omit for the compact card variant. */
   centerLabel?: string;
@@ -46,7 +48,9 @@ export function LoopRing({
   centerLabel,
   centerSub,
 }: LoopRingProps) {
-  const activeIndex = STAGES.indexOf(currentStage);
+  // -1 for an unrecognised stage simply means no arc is active, which is the
+  // right rendering for a project that hasn't started.
+  const activeIndex = STAGES.indexOf(currentStage as Stage);
   const cx = size / 2;
   const cy = size / 2;
   const stroke = Math.max(4, Math.round(size * 0.075));
@@ -64,7 +68,9 @@ export function LoopRing({
         ? 'var(--status-running)'
         : 'var(--status-pending)';
 
-  const label = `${currentStage.replace(/_/g, ' ').toLowerCase()}, ${currentStatus.replace(/_/g, ' ')}`;
+  const label = `${String(currentStage).replace(/_/g, ' ').toLowerCase()}${
+    currentStatus ? `, ${currentStatus.replace(/_/g, ' ')}` : ''
+  }`;
 
   return (
     <svg
