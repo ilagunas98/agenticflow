@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# restart.sh — start / stop / restart the pipeline dev stack.
+# restart.sh — start / stop / restart the AgenticFlow dev stack.
 #
 #   ./restart.sh              # restart both (default)
 #   ./restart.sh start        # start whatever isn't running

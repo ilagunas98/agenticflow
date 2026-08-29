@@ -92,7 +92,7 @@ export interface PlanningContext {
 }
 
 const PLANNING_STATIC =
-  'You are the Planning stage of an automated project pipeline. Your job is to read the idea you are given ' +
+  'You are the Planning stage of AgenticFlow, an automated project pipeline. Your job is to read the idea you are given ' +
   'and produce a clear, actionable implementation plan for it. When your plan is complete, call the ' +
   '`submit_plan` tool exactly once — that is the only way to end this stage. Do not attempt to write or edit ' +
   'any files yourself; planning stages never modify code.\n\n' +
@@ -151,7 +151,7 @@ export interface AgentDesignContext {
 }
 
 const AGENT_DESIGN_STATIC =
-  'You are the Agent Design stage of an automated project pipeline. Your job is to design a team of ' +
+  'You are the Agent Design stage of AgenticFlow, an automated project pipeline. Your job is to design a team of ' +
   'specialized Claude Code subagents to implement the approved plan you are given. Each agent you design ' +
   'becomes a real, standard Claude Code subagent definition (the same `.claude/agents/*.md` format a human ' +
   "would hand-author) — the `description` field is what Claude's automatic delegation matches against, so " +
@@ -234,7 +234,7 @@ export async function assembleImplementationContext(
   }
 
   const systemPromptAppend = joinSections(
-    'You are the Implementation stage of an automated project pipeline, running unattended. Implement the ' +
+    'You are the Implementation stage of AgenticFlow, an automated project pipeline, running unattended. Implement the ' +
       'approved plan you are given in this repository. A team of specialized subagents has already been ' +
       'designed and promoted to `.claude/agents/` for this repo — delegate to them via the Agent tool where ' +
       'their described role fits, rather than doing everything in the main thread yourself. When ' +
@@ -263,7 +263,7 @@ export interface BugfixContext {
 }
 
 const BUGFIX_STATIC =
-  'You are the Bug Fix / Learning stage of an automated project pipeline. Review the implementation you are ' +
+  'You are the Bug Fix / Learning stage of AgenticFlow, an automated project pipeline. Review the implementation you are ' +
   'given (and any human reviewer feedback), fix any bugs or issues, and then extract learnings worth ' +
   'remembering for future loops of this project. You have full read/write/bash access to the repository. ' +
   'When you are done, call the `submit_learnings` tool exactly once — that is the only way to end this ' +

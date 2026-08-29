@@ -60,7 +60,7 @@ export class SuggestionGenerator {
     });
 
     const systemPrompt = [
-      'You are the repo-watching suggestion generator for an automated project pipeline. Recent work just ' +
+      'You are the repo-watching suggestion generator for AgenticFlow, an automated project pipeline. Recent work just ' +
         'landed in this repository. Read enough of the code to understand what changed, then propose the most ' +
         'valuable follow-up work for the *next* development loop — gaps the change opened, obvious next ' +
         'increments, or debt it introduced. Be selective: a few concrete, high-value suggestions beat a long ' +

@@ -32,11 +32,11 @@ import { createProject, projectExists } from '../src/projects/projectStore.js';
  * through.
  */
 
-const PROJECT_NAME = 'Claude Project Pipeline (dev)';
-const PROJECT_ID = 'claude-project-pipeline-dev';
+const PROJECT_NAME = 'AgenticFlow (dev)';
+const PROJECT_ID = 'agenticflow-dev';
 
 const DESCRIPTION =
-  'A dev copy of the pipeline manager itself: a headless Node/TypeScript server (Fastify + the Claude ' +
+  'A dev copy of AgenticFlow itself: a headless Node/TypeScript server (Fastify + the Claude ' +
   'Agent SDK) that drives software projects through a continuous Ideation -> Planning -> Agent Design -> ' +
   'Implementation -> Bug Fix loop with a human review gate after each Claude-producing stage, plus a ' +
   'React/Vite web GUI for review and monitoring. It is an npm-workspaces monorepo (`backend`, `frontend`). ' +

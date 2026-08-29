@@ -80,7 +80,7 @@ export class CommitMessageGenerator {
     });
 
     const systemPrompt = [
-      'You write git commit messages for an automated project pipeline. You will be shown the uncommitted ' +
+      'You write git commit messages for AgenticFlow, an automated project pipeline. You will be shown the uncommitted ' +
         'changes in a repository. Read whatever files you need to understand what the change actually does, ' +
         'then write one commit message describing it. Follow the repository\'s existing commit style. Write ' +
         'in the imperative mood, describe the change and its purpose rather than listing files, and never ' +
