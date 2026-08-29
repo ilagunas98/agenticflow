@@ -188,8 +188,11 @@ export function ProjectDetailPage() {
   const currentStageSegments = currentLoopId
     ? stageDurations(history)
         .filter((d) => d.loopId === currentLoopId && d.ms !== null && d.ms > 0)
-        .map((d) => ({
-          key: `${d.loopId}:${d.stage}`,
+        .map((d, i) => ({
+          // A stage that was rejected-and-redone (or failed and restarted) runs
+          // more than once in a loop, so loopId+stage is not unique — the
+          // position in the filtered list is what separates the attempts.
+          key: `${d.loopId}:${d.stage}:${i}`,
           value: d.ms ?? 0,
           color: STAGE_COLORS[d.stage] ?? 'var(--border-strong)',
           label: `${titleCase(d.stage)} ${formatDuration(d.ms)}`,
