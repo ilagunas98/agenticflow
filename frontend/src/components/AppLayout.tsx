@@ -29,8 +29,8 @@ function BrandMark() {
 }
 
 /**
- * The persistent chrome every page renders inside: header, nav rail, and the
- * usage banner. A pathless layout route rather than a data router — the rail
+ * The persistent chrome every page renders inside: header (with the plan-usage
+ * meters inline) and nav rail. A pathless layout route rather than a data router — the rail
  * needs an `<Outlet/>` and nothing more, and migrating to createBrowserRouter
  * would rewrite the app entry across eight pages that have no tests.
  */
@@ -46,6 +46,10 @@ export function AppLayout() {
             Agentic<span className="flow">Flow</span>
           </span>
         </Link>
+        {/* Sits in the header row between the brand and the actions. Renders
+            nothing when the server has no plan data to report, in which case
+            the header falls back to a plain two-item row. */}
+        <UsageBanner />
         <div className="row" style={{ gap: 'var(--space-3)' }}>
           {/* Renders nothing when there's nothing waiting, so the header
               stays quiet on an up-to-date server. */}
@@ -55,7 +59,6 @@ export function AppLayout() {
           </Link>
         </div>
       </header>
-      <UsageBanner />
       <div className="app-body">
         <NavRail />
         <main className="app-main">
