@@ -1,8 +1,8 @@
 /**
- * A budget/utilization bar with an explicit ceiling.
+ * A utilization bar with an explicit ceiling.
  *
- * Turns amber approaching the cap and red at it, because the only reason to look
- * at a budget is to find out whether it is about to stop you.
+ * Turns amber approaching the ceiling and red at it, because the only reason to
+ * look at a limit is to find out whether it is about to stop you.
  */
 export function Meter({
   value,
@@ -23,7 +23,7 @@ export function Meter({
     <div
       className="meter"
       role="img"
-      aria-label={`${label}: ${Math.round(ratio * 100)}% of budget used`}
+      aria-label={`${label}: ${Math.round(ratio * 100)}% used`}
       style={{ height }}
     >
       <span className="meter-fill" style={{ width: `${ratio * 100}%`, background: color }} />

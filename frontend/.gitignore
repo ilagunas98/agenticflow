@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# headless-browser screenshot output (npm run ui:shots)
+ui-shots/

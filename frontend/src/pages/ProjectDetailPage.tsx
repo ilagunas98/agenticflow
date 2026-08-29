@@ -1,9 +1,8 @@
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type PipelineState, type SpendRecord, type Stage, type StageBudget } from '../api/client';
+import { api, type PipelineState, type SpendRecord, type Stage } from '../api/client';
 import { LoopRing } from '../components/LoopRing';
 import { DeleteProjectPanel } from '../components/DeleteProjectPanel';
-import { Meter } from '../components/charts/Meter';
 import { ProportionBar } from '../components/charts/ProportionBar';
 import { Sparkline } from '../components/charts/Sparkline';
 import {
@@ -42,23 +41,20 @@ function titleCase(stage: string): string {
 }
 
 /**
- * What this loop's stages have cost so far against their caps. A stage that hits
- * its cap refuses to start, so this is the thing to look at when a Start button
- * starts returning an error instead of running.
+ * What this loop's stages have cost so far. Purely observational — there are no
+ * spend caps and nothing here gates a stage; it is how you notice a stage that
+ * is burning more than you expected, in time to stop it yourself.
  */
 function SpendSummary({
   state,
   spend,
-  budgets,
 }: {
   state: PipelineState;
   spend: Record<string, SpendRecord>;
-  budgets?: Record<string, StageBudget>;
 }) {
   const rows = CLAUDE_STAGES.map((stage) => ({
     stage,
     record: spend[`${state.currentLoopId}:${stage}`],
-    budget: budgets?.[stage],
   })).filter((r) => r.record);
 
   if (rows.length === 0) return null;
@@ -78,34 +74,14 @@ function SpendSummary({
         )}
       </div>
       <div className="stat-grid">
-        {rows.map(({ stage, record, budget }) => {
-          const exhausted = budget ? record!.costUsd >= budget.maxBudgetUsd : false;
+        {rows.map(({ stage, record }) => {
           const stageTokens = tokenTotals(record!);
           return (
             <div key={stage} className="stat">
               <span className="stat-label">{titleCase(stage)}</span>
-              <span
-                className="stat-value"
-                style={{ color: exhausted ? 'var(--status-danger)' : undefined }}
-              >
-                ${record!.costUsd.toFixed(3)}
-                {budget && (
-                  <span className="muted" style={{ fontWeight: 400, fontSize: '0.8rem' }}>
-                    {' '}/ ${budget.maxBudgetUsd}
-                  </span>
-                )}
-              </span>
-              {budget && (
-                <Meter
-                  value={record!.costUsd}
-                  max={budget.maxBudgetUsd}
-                  label={`${titleCase(stage)} budget`}
-                />
-              )}
+              <span className="stat-value">${record!.costUsd.toFixed(3)}</span>
               <span className="stat-sub">
                 {record!.runs} run{record!.runs === 1 ? '' : 's'}
-                {budget && ` · ${budget.maxTurns} turn cap`}
-                {exhausted && ' · budget exhausted'}
               </span>
               {stageTokens && (
                 <span className="stat-sub mono">
@@ -154,7 +130,6 @@ export function ProjectDetailPage() {
   const history = stateQuery.data?.history ?? [];
   const resumable = stateQuery.data?.resumable;
   const spend = stateQuery.data?.spend ?? {};
-  const stageBudgets = stateQuery.data?.stageBudgets;
   const autoAdvance = stateQuery.data?.autoAdvance ?? false;
 
   const canStartStage =
@@ -188,8 +163,11 @@ export function ProjectDetailPage() {
   const currentStageSegments = currentLoopId
     ? stageDurations(history)
         .filter((d) => d.loopId === currentLoopId && d.ms !== null && d.ms > 0)
-        .map((d) => ({
-          key: `${d.loopId}:${d.stage}`,
+        .map((d, i) => ({
+          // A stage that was rejected-and-redone (or failed and restarted) runs
+          // more than once in a loop, so loopId+stage is not unique — the
+          // position in the filtered list is what separates the attempts.
+          key: `${d.loopId}:${d.stage}:${i}`,
           value: d.ms ?? 0,
           color: STAGE_COLORS[d.stage] ?? 'var(--border-strong)',
           label: `${titleCase(d.stage)} ${formatDuration(d.ms)}`,
@@ -357,7 +335,7 @@ export function ProjectDetailPage() {
         </div>
       )}
 
-      {state && <SpendSummary state={state} spend={spend} budgets={stageBudgets} />}
+      {state && <SpendSummary state={state} spend={spend} />}
 
       <RemotePanel projectId={projectId} />
 

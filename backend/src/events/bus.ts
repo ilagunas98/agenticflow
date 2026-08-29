@@ -8,7 +8,6 @@ export type PipelineEventType =
   | 'review_required'
   | 'error'
   | 'cost'
-  | 'budget_exceeded'
   | 'loop_completed'
   | 'suggestions_ready'
   // Payload: `{ ok, trigger: 'manual' | 'loop_completed', branch?, sha?, error?, kind? }`.

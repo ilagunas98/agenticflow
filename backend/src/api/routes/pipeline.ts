@@ -58,7 +58,7 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
       getResumableInfo(id),
       readSpendLedger(id),
     ]);
-    return { state, history, resumable, spend, autoAdvance, stageBudgets: config.stageBudgets };
+    return { state, history, resumable, spend, autoAdvance };
   });
 
   app.post('/:id/loops', async (request, reply) => {

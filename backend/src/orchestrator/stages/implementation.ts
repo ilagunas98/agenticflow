@@ -1,5 +1,4 @@
 import fs from 'node:fs/promises';
-import { config } from '../../config.js';
 import { claudeClient, type ClaudeClient } from '../../claude/client.js';
 import { assembleImplementationContext } from '../../claude/contextAssembly.js';
 import { recordSession } from '../../claude/sessionIndex.js';
@@ -75,7 +74,6 @@ export class ImplementationStageHandler implements StageHandler {
         // since nobody is watching this stage in real time.
         permissionMode: 'bypassPermissions',
         allowDangerouslySkipPermissions: true,
-        maxTurns: config.stageBudgets.IMPLEMENTATION.maxTurns,
         mcpServers: { submissions: submissionsServer },
         // Only project-scoped settings. Omitting this loads the *operator's*
         // ~/.claude settings into every run, which makes a stage's prompt depend

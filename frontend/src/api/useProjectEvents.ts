@@ -10,7 +10,6 @@ export type PipelineEventType =
   | 'review_required'
   | 'error'
   | 'cost'
-  | 'budget_exceeded'
   | 'loop_completed'
   | 'suggestions_ready'
   | 'remote_push'
@@ -38,7 +37,6 @@ const STATE_CHANGING_EVENTS = new Set<PipelineEventType>([
   'stage_completed',
   'review_required',
   'error',
-  'budget_exceeded',
   'loop_completed',
 ]);
 
@@ -110,7 +108,6 @@ export function useProjectEvents(projectId: string | undefined) {
       'review_required',
       'error',
       'cost',
-      'budget_exceeded',
       'loop_completed',
       'suggestions_ready',
       'remote_push',

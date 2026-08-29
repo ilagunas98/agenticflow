@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../config.js';
+import { ClaudeQueryFailedError } from '../claude/client.js';
 import { getSession } from '../claude/sessionIndex.js';
-import { getSpend, recordSpend } from '../claude/spendLedger.js';
+import { recordSpend } from '../claude/spendLedger.js';
 import type { TokenUsage } from '../claude/tokenUsage.js';
 import { eventBus } from '../events/bus.js';
 import { hardResetTo } from '../git/gitClient.js';
@@ -121,7 +122,7 @@ export function getAutoAdvancePolicy(): AutoAdvancePolicy {
  * and a finished loop parks on IDEATION rather than auto-picking the next idea.
  *
  * Fire-and-forget by design. The review decision is already persisted by the time
- * this runs, so a failure to start (most likely an exhausted stage budget) must
+ * this runs, so a failure to start must
  * surface as an event and leave the stage `pending` for a human — never fail the
  * review call that triggered it, and never mark the stage failed when it hasn't run.
  */
@@ -287,8 +288,6 @@ export async function startStage(
     );
   }
 
-  await assertWithinBudget(projectId, state.currentLoopId, state.currentStage);
-
   let resumeSessionId: string | undefined;
   if (opts.resume || opts.resumeIfAvailable) {
     const session = await getSession(projectId, state.currentLoopId, state.currentStage);
@@ -349,6 +348,14 @@ export async function startStage(
       }
       await completeStage(projectId, result.summary);
     } catch (err) {
+      // A failed run still cost money. Bill it before recording the failure, so
+      // the ledger reflects what was actually spent rather than only what
+      // succeeded — otherwise a stage that dies at `error_max_turns` reports $0.
+      if (err instanceof ClaudeQueryFailedError && err.costUsd !== undefined) {
+        await noteSpend(projectId, loopId, stage, err.costUsd, err.tokens).catch((e) => {
+          logger.warn({ projectId, loopId, stage, err: e }, 'failed to record spend for failed run');
+        });
+      }
       await failStage(projectId, err instanceof Error ? err.message : String(err));
     } finally {
       release();
@@ -356,31 +363,6 @@ export async function startStage(
   })();
 
   return running;
-}
-
-const STAGE_BUDGET_KEYS: Partial<Record<Stage, keyof typeof config.stageBudgets>> = {
-  PLANNING: 'PLANNING',
-  AGENT_DESIGN: 'AGENT_DESIGN',
-  IMPLEMENTATION: 'IMPLEMENTATION',
-  BUGFIX: 'BUGFIX',
-};
-
-/**
- * Refuses to start a stage whose accumulated spend for this loop already blew
- * past its cap. `maxTurns` bounds a single invocation; this bounds the retry
- * cycle, which is the way a rejected-and-redone stage actually runs up a bill.
- */
-async function assertWithinBudget(projectId: string, loopId: string, stage: Stage): Promise<void> {
-  const budgetKey = STAGE_BUDGET_KEYS[stage];
-  if (!budgetKey) return;
-  const { maxBudgetUsd } = config.stageBudgets[budgetKey];
-  const spent = await getSpend(projectId, loopId, stage);
-  if (spent.costUsd >= maxBudgetUsd) {
-    throw new OrchestratorError(
-      `${stage} has already used $${spent.costUsd.toFixed(2)} of its $${maxBudgetUsd.toFixed(2)} budget for ` +
-        `${loopId} across ${spent.runs} run(s). Raise ${budgetKey}_MAX_BUDGET_USD or start a new loop.`,
-    );
-  }
 }
 
 async function noteSpend(
@@ -391,19 +373,10 @@ async function noteSpend(
   tokens?: TokenUsage,
 ): Promise<void> {
   const record = await recordSpend(projectId, loopId, stage, costUsd, tokens);
-  const budgetKey = STAGE_BUDGET_KEYS[stage];
-  if (!budgetKey) return;
-  const { maxBudgetUsd } = config.stageBudgets[budgetKey];
-  if (record.costUsd >= maxBudgetUsd) {
-    eventBus.publish({
-      type: 'budget_exceeded',
-      projectId,
-      loopId,
-      stage,
-      data: { spentUsd: record.costUsd, maxBudgetUsd, runs: record.runs },
-    });
-    logger.warn({ projectId, loopId, stage, spentUsd: record.costUsd, maxBudgetUsd }, 'stage budget exhausted');
-  }
+  logger.info(
+    { projectId, loopId, stage, spentUsd: record.costUsd, runs: record.runs, ...tokens },
+    'stage spend recorded',
+  );
 }
 
 /**

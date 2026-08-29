@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import simpleGit from 'simple-git';
+import { ensureCommitIdentity } from '../git/gitClient.js';
 import { scrubSecrets, validateRemoteUrl } from '../git/remoteClient.js';
 import { slugify } from '../utils/ids.js';
 import { logger } from '../utils/logger.js';
@@ -104,9 +105,9 @@ export async function createProject(input: {
   const git = simpleGit(paths.codeDir(id));
   await git.init();
   // Set a repo-local identity so commits work even when the host has no
-  // global git user configured (e.g. a fresh server deployment).
-  await git.addConfig('user.name', 'AgenticFlow');
-  await git.addConfig('user.email', 'pipeline@localhost');
+  // global git user configured (e.g. a fresh server deployment). Shared with
+  // every other commit path so the identity can only ever be defined once.
+  await ensureCommitIdentity(paths.codeDir(id));
   logger.info({ projectId: id }, 'project created');
   return project;
 }

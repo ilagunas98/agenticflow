@@ -226,15 +226,16 @@ describe('Loop lifecycle: ideation inbox, loop consumption, finalization, and re
     expect(entry.loopId).toBe('loop-0002');
   });
 
-  it('refuses to start a stage whose accumulated spend has exhausted its budget', async () => {
-    await recordSpend(PROJECT_ID, 'loop-0002', 'PLANNING', config.stageBudgets.PLANNING.maxBudgetUsd + 1);
+  it('records spend but never refuses a start over it', async () => {
+    // Spend is monitoring data, not a gate: the per-stage budget caps were
+    // removed deliberately, so even a large accumulated spend must still start.
+    await recordSpend(PROJECT_ID, 'loop-0002', 'PLANNING', 500);
 
     const res = await app.inject({ method: 'POST', url: `/api/projects/${PROJECT_ID}/stage/start` });
-    expect(res.statusCode).toBe(409);
-    expect(res.json().message).toContain('budget');
+    expect(res.statusCode).toBe(200);
 
     const state = await loadState(PROJECT_ID);
-    expect(state?.currentStatus).toBe('pending'); // never left pending
+    expect(state?.currentStatus).toBe('running');
   });
 
   it('reports the spend ledger and (lack of) resumability through GET /state', async () => {

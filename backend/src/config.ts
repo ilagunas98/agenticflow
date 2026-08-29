@@ -16,14 +16,6 @@ const envSchema = z.object({
     .enum(['true', 'false'])
     .default('true')
     .transform((v) => v === 'true'),
-  PLANNING_MAX_TURNS: z.coerce.number().int().positive().default(20),
-  PLANNING_MAX_BUDGET_USD: z.coerce.number().positive().default(2),
-  AGENT_DESIGN_MAX_TURNS: z.coerce.number().int().positive().default(20),
-  AGENT_DESIGN_MAX_BUDGET_USD: z.coerce.number().positive().default(2),
-  IMPLEMENTATION_MAX_TURNS: z.coerce.number().int().positive().default(100),
-  IMPLEMENTATION_MAX_BUDGET_USD: z.coerce.number().positive().default(15),
-  BUGFIX_MAX_TURNS: z.coerce.number().int().positive().default(60),
-  BUGFIX_MAX_BUDGET_USD: z.coerce.number().positive().default(8),
   // Repo-watcher / suggestion generator: speculative, read-only, runs after every
   // Implementation and Bug Fix stage — hence a small model and a tight turn cap.
   SUGGESTIONS_ENABLED: z
@@ -124,18 +116,6 @@ export const config = {
   dataDir: path.resolve(parsed.DATA_DIR),
   maxConcurrentStageRuns: parsed.MAX_CONCURRENT_STAGE_RUNS,
   autoAdvance: parsed.AUTO_ADVANCE,
-  stageBudgets: {
-    PLANNING: { maxTurns: parsed.PLANNING_MAX_TURNS, maxBudgetUsd: parsed.PLANNING_MAX_BUDGET_USD },
-    AGENT_DESIGN: {
-      maxTurns: parsed.AGENT_DESIGN_MAX_TURNS,
-      maxBudgetUsd: parsed.AGENT_DESIGN_MAX_BUDGET_USD,
-    },
-    IMPLEMENTATION: {
-      maxTurns: parsed.IMPLEMENTATION_MAX_TURNS,
-      maxBudgetUsd: parsed.IMPLEMENTATION_MAX_BUDGET_USD,
-    },
-    BUGFIX: { maxTurns: parsed.BUGFIX_MAX_TURNS, maxBudgetUsd: parsed.BUGFIX_MAX_BUDGET_USD },
-  },
   suggestionsEnabled: parsed.SUGGESTIONS_ENABLED,
   suggestionsModel: parsed.SUGGESTIONS_MODEL,
   suggestionsMaxTurns: parsed.SUGGESTIONS_MAX_TURNS,

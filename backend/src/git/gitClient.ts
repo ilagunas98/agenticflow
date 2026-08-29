@@ -127,9 +127,33 @@ export async function listTrackedFiles(cwd: string): Promise<string[]> {
     .sort();
 }
 
+/**
+ * Git refuses to commit without an author identity, and this server owns repos
+ * it did not necessarily `git init` — `seed:self` replaces `code/` with a clone,
+ * and `adoptRemote` seeds it from a remote. Neither inherits the repo-local
+ * identity `createProject` sets, and the host may well have no global one, so a
+ * commit that reaches those repos fails with "Author identity unknown" at the
+ * worst moment (agent-team promotion is synchronous inside `applyReview`, so it
+ * fails the review gate itself).
+ *
+ * Applied per-repo rather than globally: this must never rewrite the operator's
+ * own git config. Existing values win, so a project configured with a real
+ * identity keeps it.
+ */
+export async function ensureCommitIdentity(cwd: string): Promise<void> {
+  const git = gitClient(cwd);
+  const [name, email] = await Promise.all([
+    git.getConfig('user.name', 'local').catch(() => null),
+    git.getConfig('user.email', 'local').catch(() => null),
+  ]);
+  if (!name?.value) await git.addConfig('user.name', 'AgenticFlow');
+  if (!email?.value) await git.addConfig('user.email', 'pipeline@localhost');
+}
+
 /** Stages everything (including deletions and untracked files) and commits it. Returns the new sha. */
 export async function commitAll(cwd: string, message: string): Promise<string> {
   const git = gitClient(cwd);
+  await ensureCommitIdentity(cwd);
   await git.add(['-A']);
   await git.commit(message);
   return currentSha(cwd);

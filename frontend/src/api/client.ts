@@ -356,11 +356,6 @@ export interface SpendRecord {
   cacheCreationInputTokens?: number;
 }
 
-export interface StageBudget {
-  maxTurns: number;
-  maxBudgetUsd: number;
-}
-
 export interface StateAndHistory {
   state: PipelineState | null;
   history: HistoryEntry[];
@@ -369,7 +364,6 @@ export interface StateAndHistory {
   spend: Record<string, SpendRecord>;
   /** Server-wide: does a review decision chain straight into the next stage? */
   autoAdvance: boolean;
-  stageBudgets?: Record<string, StageBudget>;
 }
 
 export type IdeationSource = 'human' | 'suggestion';

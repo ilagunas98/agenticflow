@@ -362,12 +362,68 @@ code {
 .usage-banner {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-6);
-  background: var(--status-success-soft);
-  border-bottom: 1px solid color-mix(in srgb, var(--status-success) 30%, transparent);
-  color: var(--text-primary);
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-6);
+  /* Neutral by default: this strip is always on screen, and a permanently green
+     banner would read as "good news right now" even at 90% utilization. The
+     success tint is reserved for .usage-banner-cheap. */
+  background: var(--bg-canvas-alt);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-secondary);
   font-size: 0.85rem;
+}
+
+.usage-banner-cheap {
+  background: var(--status-success-soft);
+  border-bottom-color: color-mix(in srgb, var(--status-success) 30%, transparent);
+  color: var(--text-primary);
+}
+
+.usage-windows {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.usage-window {
+  display: grid;
+  grid-template-columns: auto minmax(56px, 90px) auto auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* The default .meter track is --bg-inset, which is all but invisible against
+   the banner's own --bg-canvas-alt. Give it a track that actually reads, so a
+   low percentage looks like a nearly-empty bar rather than a stray dot. */
+.usage-window .meter {
+  background: var(--bg-elevated);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.usage-window-label {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+}
+
+.usage-window-pct {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.usage-window-reset {
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.usage-banner-note {
+  margin-left: var(--space-2);
 }
 
 .usage-banner-dot {
@@ -1226,7 +1282,23 @@ label {
     padding: var(--space-3) var(--space-4);
   }
   .usage-banner {
-    padding: var(--space-3) var(--space-4);
+    padding: var(--space-2) var(--space-4);
+    gap: var(--space-3);
+  }
+
+  .usage-windows {
+    gap: var(--space-3);
+  }
+
+  /* Drop the reset captions before the bars themselves — at this width the
+     percentage is the part worth keeping, and wrapping would double the height
+     of a strip that sits above every page. */
+  .usage-window-reset {
+    display: none;
+  }
+
+  .usage-banner-note {
+    margin-left: 0;
   }
 }
 
