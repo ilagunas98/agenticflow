@@ -262,30 +262,21 @@ describe('Auto-advance: chaining stages without a manual Start', () => {
     expect((await loadState(PROJECT_ID))?.currentStage).toBe('IDEATION');
   });
 
-  it('surfaces a failed auto-start as an error event and leaves the stage startable', async () => {
-    // Exhaust loop 2's Planning budget before the loop that would use it starts.
-    await recordSpend(PROJECT_ID, 'loop-0002', 'PLANNING', config.stageBudgets.PLANNING.maxBudgetUsd + 1);
+  it('auto-starts regardless of how much the stage has already spent', async () => {
+    // The counterpart of the removed budget gate: prior spend, however large,
+    // is recorded for monitoring and must not stop auto-advance from firing.
+    await recordSpend(PROJECT_ID, 'loop-0002', 'PLANNING', 500);
 
     const before = runs.length;
     const res = await app.inject({
       method: 'POST',
       url: `/api/projects/${PROJECT_ID}/loops`,
-      payload: { title: 'Over budget', ideaMarkdown: 'Should not run.' },
+      payload: { title: 'Well past any old cap', ideaMarkdown: 'Should still run.' },
     });
     expect(res.statusCode).toBe(201);
 
     await new Promise((r) => setTimeout(r, 200));
-    expect(runs.length).toBe(before); // never ran
-
-    // Still pending, not `failed` — the stage didn't fail, it was never allowed
-    // to start, and raising the cap should let a human start it by hand.
-    const state = await loadState(PROJECT_ID);
-    expect(state?.currentStage).toBe('PLANNING');
-    expect(state?.currentStatus).toBe('pending');
-
-    const manual = await app.inject({ method: 'POST', url: `/api/projects/${PROJECT_ID}/stage/start` });
-    expect(manual.statusCode).toBe(409);
-    expect(manual.json().message).toContain('budget');
+    expect(runs.length).toBeGreaterThan(before); // ran anyway
   });
 });
 

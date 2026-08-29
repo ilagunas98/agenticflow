@@ -1,4 +1,3 @@
-import { config } from '../../config.js';
 import { claudeClient, type ClaudeClient } from '../../claude/client.js';
 import { assemblePlanningContext } from '../../claude/contextAssembly.js';
 import { recordSession } from '../../claude/sessionIndex.js';
@@ -33,7 +32,6 @@ export class PlanningStageHandler implements StageHandler {
         allowedTools: [...READONLY_TOOLS, SUBMIT_PLAN_MCP_NAME],
         disallowedTools: ['Write', 'Edit', 'Bash', 'NotebookEdit'],
         permissionMode: 'dontAsk',
-        maxTurns: config.stageBudgets.PLANNING.maxTurns,
         mcpServers: { submissions: submissionsServer },
         // Only project-scoped settings. Omitting this loads the *operator's*
         // ~/.claude settings into every run, which makes a stage's prompt depend

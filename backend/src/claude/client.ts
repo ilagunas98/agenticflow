@@ -33,6 +33,14 @@ export class ClaudeQueryFailedError extends Error {
     public readonly subtype: string,
     public readonly sessionId: string,
     details: string[],
+    /**
+     * A failed run still burned tokens — the SDK reports cost on the result
+     * message whatever the subtype. Carried on the error so the orchestrator
+     * can bill it to the ledger; a run that dies at `error_max_turns` is
+     * exactly the kind that is expensive and would otherwise be invisible.
+     */
+    public readonly costUsd?: number,
+    public readonly tokens?: TokenUsage,
   ) {
     super(`Claude query ended in ${subtype}${details.length ? `: ${details.join('; ')}` : ''}`);
     this.name = 'ClaudeQueryFailedError';
@@ -75,7 +83,13 @@ export class ClaudeClient {
             messages,
           };
         }
-        throw new ClaudeQueryFailedError(message.subtype, message.session_id, message.errors ?? []);
+        throw new ClaudeQueryFailedError(
+          message.subtype,
+          message.session_id,
+          message.errors ?? [],
+          message.total_cost_usd,
+          summarizeModelUsage(message.modelUsage, message.usage),
+        );
       }
     }
 

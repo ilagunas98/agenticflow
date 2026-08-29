@@ -45,12 +45,12 @@ async function readLedger(projectId: string): Promise<SpendLedger> {
 }
 
 /**
- * Accumulated Claude spend per `{loop, stage}`. This is what makes the per-stage
- * `maxBudgetUsd` caps mean something across *retries*: a stage that gets rejected
- * and redone five times keeps adding to the same bucket, so a runaway
- * reject/retry cycle eventually refuses to start rather than quietly billing on.
- * Turn counts are capped by the SDK per invocation (`maxTurns`); this is the
- * cross-invocation half of that story.
+ * Accumulated Claude spend per `{loop, stage}`, across every run of that stage —
+ * a stage rejected and redone five times keeps adding to the same bucket.
+ *
+ * Purely observational: nothing here caps or refuses anything, by design. It is
+ * the record an operator watches to notice a reject/retry cycle billing on, and
+ * it counts failed runs as well as successful ones, since those cost the same.
  */
 export async function recordSpend(
   projectId: string,
