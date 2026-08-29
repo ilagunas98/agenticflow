@@ -1,6 +1,22 @@
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type PipelineState, type SpendRecord, type Stage, type StageBudget } from '../api/client';
+import { LoopRing } from '../components/LoopRing';
+import { DeleteProjectPanel } from '../components/DeleteProjectPanel';
+import { Meter } from '../components/charts/Meter';
+import { ProportionBar } from '../components/charts/ProportionBar';
+import { Sparkline } from '../components/charts/Sparkline';
+import {
+  formatDuration,
+  formatRelative,
+  loopStats,
+  reviewTurnaround,
+  spendByLoop,
+  stageDurations,
+  sumTokenTotals,
+  tokenTotals,
+  formatTokens,
+} from '../lib/pipelineMetrics';
 import { useProjectEvents } from '../api/useProjectEvents';
 import { StageTimeline } from '../components/StageTimeline';
 import { StatusBadge } from '../components/StatusBadge';
@@ -30,27 +46,6 @@ function titleCase(stage: string): string {
  * its cap refuses to start, so this is the thing to look at when a Start button
  * starts returning an error instead of running.
  */
-function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
-  return String(n);
-}
-
-/**
- * Input tokens and what share of them came from cache. Absent for records
- * written before token accounting existed, so it renders nothing rather than
- * a row of zeroes.
- */
-function tokenLine(record: SpendRecord): string | null {
-  const input = record.inputTokens ?? 0;
-  const cacheRead = record.cacheReadInputTokens ?? 0;
-  const cacheWrite = record.cacheCreationInputTokens ?? 0;
-  const total = input + cacheRead + cacheWrite;
-  if (total === 0) return null;
-  const pct = Math.round((cacheRead / total) * 100);
-  return `${formatTokens(total)} in · ${pct}% cached`;
-}
-
 function SpendSummary({
   state,
   spend,
@@ -68,43 +63,55 @@ function SpendSummary({
 
   if (rows.length === 0) return null;
   const total = rows.reduce((sum, r) => sum + (r.record?.costUsd ?? 0), 0);
-  const totalTokens = rows.reduce(
-    (sum, r) => sum + (r.record?.inputTokens ?? 0) + (r.record?.cacheReadInputTokens ?? 0),
-    0,
-  );
+  // null, not zero, when this ledger predates token accounting entirely.
+  const tokens = sumTokenTotals(rows.map((r) => r.record!));
 
   return (
     <div className="section">
       <div className="section-title">
         Spend this loop — ${total.toFixed(3)}
-        {totalTokens > 0 && (
-          <span className="muted" style={{ fontWeight: 400 }}> · {formatTokens(totalTokens)} input tokens</span>
+        {tokens && (
+          <span className="muted" style={{ fontWeight: 400 }}>
+            {' '}· {formatTokens(tokens.totalInput)} in · {formatTokens(tokens.output)} out
+            {tokens.totalInput > 0 && ` · ${Math.round((tokens.cacheRead / tokens.totalInput) * 100)}% cached`}
+          </span>
         )}
       </div>
-      <div className="row" style={{ gap: 'var(--space-4)', flexWrap: 'wrap' }}>
+      <div className="stat-grid">
         {rows.map(({ stage, record, budget }) => {
           const exhausted = budget ? record!.costUsd >= budget.maxBudgetUsd : false;
+          const stageTokens = tokenTotals(record!);
           return (
-            <div key={stage} className="card card-tight" style={{ minWidth: 180 }}>
-              <div className="muted mono" style={{ fontSize: '0.72rem' }}>
-                {titleCase(stage)}
-              </div>
-              <div
-                style={{
-                  fontSize: '1.05rem',
-                  fontWeight: 700,
-                  color: exhausted ? 'var(--status-danger)' : 'var(--text-primary)',
-                }}
+            <div key={stage} className="stat">
+              <span className="stat-label">{titleCase(stage)}</span>
+              <span
+                className="stat-value"
+                style={{ color: exhausted ? 'var(--status-danger)' : undefined }}
               >
                 ${record!.costUsd.toFixed(3)}
-                {budget && <span className="muted" style={{ fontWeight: 400, fontSize: '0.8rem' }}> / ${budget.maxBudgetUsd}</span>}
-              </div>
-              <div className="muted" style={{ fontSize: '0.72rem' }}>
+                {budget && (
+                  <span className="muted" style={{ fontWeight: 400, fontSize: '0.8rem' }}>
+                    {' '}/ ${budget.maxBudgetUsd}
+                  </span>
+                )}
+              </span>
+              {budget && (
+                <Meter
+                  value={record!.costUsd}
+                  max={budget.maxBudgetUsd}
+                  label={`${titleCase(stage)} budget`}
+                />
+              )}
+              <span className="stat-sub">
                 {record!.runs} run{record!.runs === 1 ? '' : 's'}
+                {budget && ` · ${budget.maxTurns} turn cap`}
                 {exhausted && ' · budget exhausted'}
-              </div>
-              {tokenLine(record!) && (
-                <div className="muted mono" style={{ fontSize: '0.68rem' }}>{tokenLine(record!)}</div>
+              </span>
+              {stageTokens && (
+                <span className="stat-sub mono">
+                  {formatTokens(stageTokens.totalInput)} in · {formatTokens(stageTokens.output)} out
+                  {stageTokens.cacheWrite > 0 && ` · ${formatTokens(stageTokens.cacheWrite)} cache write`}
+                </span>
               )}
             </div>
           );
@@ -156,17 +163,54 @@ export function ProjectDetailPage() {
   const needsReview = state?.currentStatus === 'awaiting_review';
   const needsNewLoop = !state || (state.currentStage === 'IDEATION' && state.currentStatus === 'pending');
 
+  // Everything below is derived from `history` and `spend`, both of which this
+  // page already fetched and mostly threw away.
+  const loops = spendByLoop(spend);
+  const stats = loopStats(history);
+  const currentLoopId = state?.currentLoopId;
+  const totals = {
+    loops,
+    allLoopsCost: loops.reduce((sum, l) => sum + l.costUsd, 0),
+    currentLoopCost: currentLoopId ? (loops.find((l) => l.loopId === currentLoopId)?.costUsd ?? 0) : 0,
+    currentElapsed: currentLoopId ? (stats.find((s2) => s2.loopId === currentLoopId)?.elapsedMs ?? null) : null,
+    turnaround: reviewTurnaround(history),
+    rejections: stats.reduce((sum, s2) => sum + s2.rejections, 0),
+  };
+
+  // Stage durations for the current loop, as shares of one bar. A stage still
+  // running has no duration yet and is simply absent rather than shown as zero.
+  const STAGE_COLORS: Record<string, string> = {
+    PLANNING: 'var(--accent-violet)',
+    AGENT_DESIGN: '#6366f1',
+    IMPLEMENTATION: 'var(--accent-cyan)',
+    BUGFIX: 'var(--status-success)',
+  };
+  const currentStageSegments = currentLoopId
+    ? stageDurations(history)
+        .filter((d) => d.loopId === currentLoopId && d.ms !== null && d.ms > 0)
+        .map((d) => ({
+          key: `${d.loopId}:${d.stage}`,
+          value: d.ms ?? 0,
+          color: STAGE_COLORS[d.stage] ?? 'var(--border-strong)',
+          label: `${titleCase(d.stage)} ${formatDuration(d.ms)}`,
+        }))
+    : [];
+
   return (
-    <div>
+    <div className="page-wide">
       <Link to="/" className="back-link">
         &larr; All projects
       </Link>
 
       <div className="page-header">
-        <div>
+        <div style={{ minWidth: 0 }}>
           <h1>{project.name}</h1>
           <p style={{ marginTop: 4 }}>{project.description}</p>
-          {project.techStack && <p className="muted" style={{ marginTop: 2 }}>Tech stack: {project.techStack}</p>}
+          <div className="project-card-meta" style={{ marginTop: 8 }}>
+            {project.techStack && <span>{project.techStack}</span>}
+            {project.techStack && <span aria-hidden="true">·</span>}
+            <span>created {formatRelative(project.createdAt)}</span>
+          </div>
         </div>
         {state && (
           <div style={{ textAlign: 'right' }}>
@@ -194,8 +238,66 @@ export function ProjectDetailPage() {
       </div>
 
       {state && (
-        <div className="card" style={{ marginBottom: 'var(--space-5)' }}>
-          <StageTimeline currentStage={state.currentStage} currentStatus={state.currentStatus} />
+        <div className="card dash-hero" style={{ marginBottom: 'var(--space-5)' }}>
+          <LoopRing
+            currentStage={state.currentStage}
+            currentStatus={state.currentStatus}
+            size={148}
+            centerLabel={`$${totals.currentLoopCost.toFixed(2)}`}
+            centerSub="this loop"
+          />
+          <div className="dash-hero-main">
+            <StageTimeline currentStage={state.currentStage} currentStatus={state.currentStatus} />
+            {currentStageSegments.length > 0 && (
+              <div className="dash-hero-bar">
+                <ProportionBar
+                  segments={currentStageSegments}
+                  label={`Time per stage in ${state.currentLoopId}`}
+                />
+                <div className="muted" style={{ fontSize: '0.72rem', marginTop: 6 }}>
+                  Time spent per stage in this loop
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {state && (
+        <div className="stat-grid" style={{ marginBottom: 'var(--space-5)' }}>
+          <div className="stat stat-accent">
+            <span className="stat-label">Total spend</span>
+            <span className="stat-value">${totals.allLoopsCost.toFixed(2)}</span>
+            <span className="stat-sub">across {totals.loops.length || 1} loop{totals.loops.length === 1 ? '' : 's'}</span>
+          </div>
+          <div className="stat">
+            <span className="stat-label">Loop elapsed</span>
+            <span className="stat-value">{formatDuration(totals.currentElapsed)}</span>
+            <span className="stat-sub">including time at gates</span>
+          </div>
+          <div className="stat">
+            <span className="stat-label">Review turnaround</span>
+            <span className="stat-value">{formatDuration(totals.turnaround)}</span>
+            <span className="stat-sub">median wait for you</span>
+          </div>
+          <div className={`stat${totals.rejections > 0 ? ' stat-warn' : ''}`}>
+            <span className="stat-label">Rejections</span>
+            <span className="stat-value">{totals.rejections}</span>
+            <span className="stat-sub">redone after review</span>
+          </div>
+          {totals.loops.length > 1 && (
+            <div className="stat">
+              <span className="stat-label">Cost per loop</span>
+              <Sparkline
+                values={totals.loops.map((l) => l.costUsd)}
+                width={130}
+                height={34}
+                color="var(--accent-violet)"
+                label={`Cost per loop: ${totals.loops.map((l) => `${l.loopId} $${l.costUsd.toFixed(2)}`).join(', ')}`}
+              />
+              <span className="stat-sub">{totals.loops.length} loops</span>
+            </div>
+          )}
         </div>
       )}
 
@@ -296,6 +398,12 @@ export function ProjectDetailPage() {
           ))}
         </div>
       </div>
+
+      <DeleteProjectPanel
+        projectId={projectId}
+        projectName={project.name}
+        isRunning={state?.currentStatus === 'running'}
+      />
     </div>
   );
 }

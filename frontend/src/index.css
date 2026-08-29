@@ -615,6 +615,38 @@ code {
 .status-failed { color: var(--status-danger); }
 .status-building { color: var(--text-secondary); font-weight: 500; }
 
+/* ---------- Detail dashboard ---------- */
+
+.dash-hero {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.dash-hero-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.dash-hero-bar {
+  margin-top: var(--space-5);
+}
+
+.danger-zone {
+  border-color: color-mix(in srgb, var(--status-danger) 30%, var(--border));
+}
+
+@media (max-width: 860px) {
+  .dash-hero {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-5);
+  }
+  .dash-hero .loop-ring {
+    align-self: center;
+  }
+}
+
 /* ---------- Loop ring ---------- */
 
 .loop-ring-value {
