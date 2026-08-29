@@ -176,7 +176,7 @@ export function UpdatePage() {
   const applyError = apply.error instanceof UpdateApiError ? apply.error : undefined;
 
   return (
-    <div>
+    <div className="page-narrow">
       <Link to="/" className="back-link">
         ← Projects
       </Link>

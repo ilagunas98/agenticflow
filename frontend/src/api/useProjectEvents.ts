@@ -14,7 +14,13 @@ export type PipelineEventType =
   | 'loop_completed'
   | 'suggestions_ready'
   | 'remote_push'
-  | 'mirror_sync';
+  | 'mirror_sync'
+  // Server-wide, published with projectId '*'. The GUI polls /api/app/update
+  // rather than subscribing, so nothing listens for it — it is here to keep this
+  // union in step with events/bus.ts.
+  | 'app_update'
+  // Terminal for this project: the directory is gone by the time it arrives.
+  | 'project_deleted';
 
 export interface PipelineEvent {
   type: PipelineEventType;
@@ -45,6 +51,8 @@ export function useProjectEvents(projectId: string | undefined) {
   const queryClient = useQueryClient();
   const [events, setEvents] = useState<PipelineEvent[]>([]);
   const [connected, setConnected] = useState(false);
+  // Latches: once the project is deleted there is nothing to reconnect to.
+  const [deleted, setDeleted] = useState(false);
   const sourceRef = useRef<EventSource | null>(null);
 
   useEffect(() => {
@@ -84,6 +92,14 @@ export function useProjectEvents(projectId: string | undefined) {
         void queryClient.invalidateQueries({ queryKey: ['remote', projectId] });
         void queryClient.invalidateQueries({ queryKey: ['projects'] });
       }
+      // The project is gone. Close our own stream rather than letting the
+      // browser retry against an id that will now 404, and let the page react.
+      if (event.type === 'project_deleted') {
+        source.close();
+        sourceRef.current = null;
+        setDeleted(true);
+        void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      }
     };
 
     const types: PipelineEventType[] = [
@@ -99,6 +115,7 @@ export function useProjectEvents(projectId: string | undefined) {
       'suggestions_ready',
       'remote_push',
       'mirror_sync',
+      'project_deleted',
     ];
     for (const type of types) source.addEventListener(type, handle);
 
@@ -109,5 +126,5 @@ export function useProjectEvents(projectId: string | undefined) {
     };
   }, [projectId, queryClient]);
 
-  return { events, connected };
+  return { events, connected, deleted };
 }

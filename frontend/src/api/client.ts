@@ -452,11 +452,37 @@ export interface ReviewInput {
   rewindTo?: Stage;
 }
 
+export interface UsageWindow {
+  utilization: number | null;
+  resetsAt: string | null;
+  minutesToReset: number | null;
+}
+
+export interface PlanUsage {
+  enabled: boolean;
+  available: boolean;
+  /** Server-computed: the 5-hour window is barely used and about to reset. */
+  lowCostWindow: boolean;
+  fiveHour?: UsageWindow;
+  sevenDay?: { utilization: number | null; resetsAt: string | null };
+  subscriptionType: string | null;
+  thresholds: { maxUtilizationPct: number; maxMinutesToReset: number };
+  checkedAt: string;
+  stale?: boolean;
+}
+
 export const api = {
   health: () => request<{ status: string }>('/health'),
 
   listProjects: () => request<ProjectSummary[]>('/api/projects'),
   getProject: (id: string) => request<Project>(`/api/projects/${id}`),
+  /** Permanently removes a project. `confirmName` must equal the project's name. */
+  deleteProject: (id: string, confirmName: string) =>
+    request<void>(`/api/projects/${id}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ confirmName }),
+    }),
+  getPlanUsage: () => request<PlanUsage>('/api/app/usage'),
   createProject: (input: {
     name: string;
     description: string;

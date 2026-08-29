@@ -226,12 +226,205 @@ code {
   color: transparent;
 }
 
-.app-main {
+/* The rail sits beside the content, below the full-width header. */
+.app-body {
   flex: 1;
-  width: 100%;
+  display: grid;
+  grid-template-columns: var(--rail-w, 216px) minmax(0, 1fr);
+  align-items: start;
+}
+
+/* minmax(0, 1fr), not 1fr: the diff viewer and the live output stream contain
+   long unbreakable strings that would otherwise blow the column out. */
+.app-main {
+  min-width: 0;
+  padding: var(--space-6) var(--space-7);
+}
+
+/* The width cap moved off the shell and onto the page, so a dashboard can be
+   wide while the reading-length pages keep exactly the 1080px budget their
+   layouts were tuned against. */
+.page-narrow {
   max-width: 1080px;
   margin: 0 auto;
-  padding: var(--space-6);
+}
+
+.page-wide {
+  max-width: 1440px;
+  margin: 0 auto;
+}
+
+/* ---------- Nav rail ---------- */
+
+.nav-rail {
+  position: sticky;
+  top: 61px;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-5) var(--space-3);
+  border-right: 1px solid var(--border);
+  min-height: calc(100vh - 61px);
+}
+
+.rail-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rail-group-scoped {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.rail-group-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-tertiary);
+  padding: 0 var(--space-3) var(--space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  text-decoration: none;
+  font-size: 0.85rem;
+  font-weight: 600;
+  transition: background 0.15s, color 0.15s;
+}
+
+.rail-link:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.rail-link.is-active {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+.rail-link.is-active .rail-icon {
+  color: var(--accent-violet);
+}
+
+.rail-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+}
+
+.rail-link:hover .rail-icon {
+  color: var(--text-secondary);
+}
+
+.rail-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* An attention dot on the icon, so the rail says where you're needed. */
+.rail-flag {
+  position: absolute;
+  top: -1px;
+  right: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--bg-canvas);
+}
+
+.rail-flag-review {
+  background: var(--status-review);
+  animation: pulse-dot 1.8s ease-in-out infinite;
+}
+
+.rail-flag-update {
+  background: var(--accent-cyan);
+}
+
+/* ---------- Usage banner ---------- */
+
+.usage-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-6);
+  background: var(--status-success-soft);
+  border-bottom: 1px solid color-mix(in srgb, var(--status-success) 30%, transparent);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+}
+
+.usage-banner-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-success);
+  flex-shrink: 0;
+  animation: pulse-dot 2.4s ease-in-out infinite;
+}
+
+.usage-banner-dismiss {
+  margin-left: auto;
+  background: none;
+  border: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-size: 0.8rem;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+}
+
+.usage-banner-dismiss:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
+/* ---------- Loop ring ---------- */
+
+.loop-ring-value {
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.loop-ring-sub {
+  font-family: var(--font-ui);
+  font-size: 0.6rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.loop-ring-active {
+  /* Not pulse-glow: that animates box-shadow, which has no effect on an SVG
+     path. Opacity is the equivalent that actually renders on a stroke. */
+  animation: pulse-stroke 1.8s ease-in-out infinite;
+}
+
+@keyframes pulse-stroke {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
 }
 
 .page-header {
@@ -700,12 +893,70 @@ label {
   }
 }
 
+/* 861px+ keeps the full labelled rail. Between 721 and 860 it collapses to
+   icons (each link keeps its aria-label and title). At 720 and below it becomes
+   a horizontal strip under the header — deliberately not a drawer: there is no
+   portal or focus-trap in this codebase, and a drawer ships with a keyboard trap
+   nobody notices. */
+@media (max-width: 860px) {
+  .app-body {
+    --rail-w: 64px;
+  }
+  .rail-label,
+  .rail-group-label {
+    display: none;
+  }
+  .rail-link {
+    justify-content: center;
+    padding: var(--space-3) 0;
+  }
+  .app-main {
+    padding: var(--space-5) var(--space-5);
+  }
+}
+
 @media (max-width: 720px) {
+  .app-body {
+    display: block;
+  }
+  .nav-rail {
+    position: static;
+    flex-direction: row;
+    min-height: 0;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-4);
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+  }
+  .rail-group {
+    flex-direction: row;
+    gap: var(--space-1);
+  }
+  .rail-group-scoped {
+    padding-top: 0;
+    border-top: none;
+    border-left: 1px solid var(--border);
+    padding-left: var(--space-3);
+  }
   .app-main {
     padding: var(--space-4);
   }
   .app-header {
     padding: var(--space-3) var(--space-4);
+  }
+  .usage-banner {
+    padding: var(--space-3) var(--space-4);
+  }
+}
+
+/* Respect a reduced-motion preference across every animation here. */
+@media (prefers-reduced-motion: reduce) {
+  .loop-ring-active,
+  .usage-banner-dot,
+  .rail-flag-review,
+  .badge-dot.pulse {
+    animation: none;
   }
 }
 

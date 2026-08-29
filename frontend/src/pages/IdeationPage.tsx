@@ -258,7 +258,7 @@ export function IdeationPage() {
   const consumed = entries.filter((e) => e.status !== 'pending');
 
   return (
-    <div>
+    <div className="page-narrow">
       <Link to={`/projects/${projectId}`} className="back-link">
         &larr; Back to project
       </Link>

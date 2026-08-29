@@ -26,7 +26,7 @@ export function KnowledgeBasePage() {
   );
 
   return (
-    <div>
+    <div className="page-narrow">
       <Link to={`/projects/${projectId}`} className="back-link">
         &larr; Back to project
       </Link>

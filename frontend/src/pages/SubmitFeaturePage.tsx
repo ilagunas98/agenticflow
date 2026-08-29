@@ -130,7 +130,7 @@ export function SubmitFeaturePage() {
   const error = build.error ?? queue.error;
 
   return (
-    <div>
+    <div className="page-narrow">
       <Link to="/" className="back-link">
         &larr; All projects
       </Link>

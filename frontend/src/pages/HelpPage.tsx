@@ -40,7 +40,7 @@ export function HelpPage() {
   }, [hash]);
 
   return (
-    <div>
+    <div className="page-narrow">
       <Link to="/" className="back-link">
         ← Projects
       </Link>
