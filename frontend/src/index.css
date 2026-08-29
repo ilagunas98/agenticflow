@@ -395,6 +395,88 @@ code {
   background: var(--bg-surface-hover);
 }
 
+/* ---------- Charts ---------- */
+
+.proportion-bar {
+  display: flex;
+  width: 100%;
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  background: var(--bg-inset);
+}
+
+.proportion-seg {
+  display: block;
+  height: 100%;
+}
+
+.proportion-seg + .proportion-seg {
+  border-left: 1px solid var(--bg-canvas);
+}
+
+.meter {
+  width: 100%;
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  background: var(--bg-inset);
+}
+
+.meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-full);
+  transition: width 0.3s ease;
+}
+
+/* ---------- Stat tiles ---------- */
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--space-3);
+}
+
+.stat {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.stat-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-tertiary);
+}
+
+.stat-value {
+  font-family: var(--font-mono);
+  font-size: 1.3rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.stat-sub {
+  font-size: 0.74rem;
+  color: var(--text-tertiary);
+}
+
+.stat-accent .stat-value {
+  color: var(--accent-cyan);
+}
+
+.stat-warn .stat-value {
+  color: var(--status-review);
+}
+
 /* ---------- Loop ring ---------- */
 
 .loop-ring-value {
