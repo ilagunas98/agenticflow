@@ -16,13 +16,28 @@ import { loadState } from '../../orchestrator/pipelineStore.js';
 import * as paths from '../../projects/paths.js';
 import {
   createProject,
+  deleteProject,
   getProject,
   listProjects,
   ProjectAlreadyExistsError,
   ProjectNotFoundError,
   setProjectRemote,
 } from '../../projects/projectStore.js';
+import { eventBus } from '../../events/bus.js';
+import { invalidateUpdateCache } from '../../update/updateService.js';
+import { isSafeProjectId } from '../../utils/ids.js';
+import { logger } from '../../utils/logger.js';
 import type { GitRemoteConfig, Project } from '../../projects/schemas.js';
+
+/**
+ * Deleting a project requires echoing its exact name back.
+ *
+ * This is a server-side check on purpose, not GUI discipline: `api/server.ts`
+ * skips the auth hook entirely when AUTH_TOKEN is unset — the documented
+ * local-dev default — and CORS is `origin: true`. Without this, one stray
+ * cross-origin fetch destroys a project irrecoverably.
+ */
+const deleteProjectBody = z.object({ confirmName: z.string().min(1) });
 
 const createProjectRemoteBody = z.object({
   url: z.string().min(1),
@@ -162,5 +177,75 @@ export async function projectsRoutes(app: FastifyInstance): Promise<void> {
       }
       throw err;
     }
+  });
+
+  /**
+   * Permanently removes a project and everything under its directory.
+   *
+   * Every refusal happens before anything is removed, in this order: bad id,
+   * unknown project, wrong confirmation, stage still running. Only then does
+   * anything become irreversible.
+   *
+   * The GitHub remote is never touched — anything already pushed stays there —
+   * and Claude session transcripts under ~/.claude are deliberately left alone
+   * (they are outside DATA_DIR, and their directory names come from a private
+   * SDK slugging rule we should not be reimplementing to `rm -rf` against).
+   */
+  app.delete('/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!isSafeProjectId(id)) {
+      throw app.httpErrors.badRequest(`Invalid project id: ${id}`);
+    }
+
+    // safeParse, not parse: a ZodError escaping a route handler becomes a
+    // Fastify 500, and a malformed confirmation is a client error. Same reason
+    // routes/remote.ts validates its inputs explicitly.
+    const parsed = deleteProjectBody.safeParse(request.body);
+    if (!parsed.success) {
+      throw app.httpErrors.badRequest(
+        'Deleting a project requires a { confirmName } body naming the project exactly.',
+      );
+    }
+    const body = parsed.data;
+
+    let project: Project;
+    try {
+      project = await getProject(id);
+    } catch (err) {
+      if (err instanceof ProjectNotFoundError) throw app.httpErrors.notFound(err.message);
+      throw err;
+    }
+
+    if (body.confirmName !== project.name) {
+      throw app.httpErrors.badRequest(
+        `Confirmation does not match: type the project name (${project.name}) exactly to delete it.`,
+      );
+    }
+
+    // A running stage's Claude subprocess cannot be cancelled — there is no
+    // AbortController anywhere in the stage path — so refusing is the only safe
+    // answer. Same guard git/workingTreeCommit.ts and update/updateService.ts make.
+    const state = await loadState(id);
+    if (state?.currentStatus === 'running') {
+      throw app.httpErrors.conflict(
+        `${project.name} has a ${state.currentStage} stage running. Wait for it to finish before deleting.`,
+      );
+    }
+
+    // Publish BEFORE removing anything: publish() is a synchronous emit, so
+    // subscribers are still attached and can close their own EventSource.
+    // Dropping listeners first would mean nobody hears it and every open tab
+    // simply reconnects.
+    eventBus.publish({ type: 'project_deleted', projectId: id, data: { name: project.name } });
+
+    await deleteProject(id);
+    eventBus.removeAllListeners(id);
+    // The check cache embeds a runningStages[] naming projects; a stale entry
+    // would attribute an update blocker to a project that no longer exists.
+    invalidateUpdateCache();
+
+    logger.warn({ projectId: id, name: project.name }, 'project deleted');
+    reply.code(204);
+    return null;
   });
 }

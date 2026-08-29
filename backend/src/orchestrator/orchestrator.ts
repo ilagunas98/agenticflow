@@ -7,6 +7,7 @@ import type { TokenUsage } from '../claude/tokenUsage.js';
 import { eventBus } from '../events/bus.js';
 import { hardResetTo } from '../git/gitClient.js';
 import * as paths from '../projects/paths.js';
+import { projectExists } from '../projects/projectStore.js';
 import {
   type PipelineState,
   type ReviewDecision,
@@ -137,6 +138,10 @@ function scheduleAutoAdvance(
   const { currentStage: stage, currentLoopId: loopId } = state;
   void (async () => {
     try {
+      // The project may have been deleted since the review decision landed.
+      // Bail quietly rather than publishing a 404 error event about a project
+      // that no longer exists.
+      if (!(await projectExists(projectId))) return;
       await startStage(projectId, {
         maxConcurrent: autoAdvancePolicy.maxConcurrent,
         resumeIfAvailable: opts.resumeIfAvailable,

@@ -1,13 +1,38 @@
 import path from 'node:path';
 import { config } from '../config.js';
-import { loopDirName } from '../utils/ids.js';
+import { isSafeProjectId, loopDirName } from '../utils/ids.js';
+
+export class InvalidProjectIdError extends Error {
+  constructor(projectId: string) {
+    super(`Invalid project id: ${JSON.stringify(projectId)}`);
+    this.name = 'InvalidProjectIdError';
+  }
+}
 
 export function projectsRoot(): string {
   return path.join(config.dataDir, 'projects');
 }
 
+/**
+ * The root of every project path, and therefore the one place worth validating.
+ *
+ * Every other helper in this file composes this function, so a fail-closed check
+ * here covers all of them — including any route added later that forgets its own
+ * guard. That matters now that `deleteProject` does a recursive removal: without
+ * this, an id of `../..` would resolve outside `projectsRoot()` and take
+ * `data/` with it. Harmless before, because every consumer only ever opened a
+ * specific named file underneath.
+ */
 export function projectDir(projectId: string): string {
-  return path.join(projectsRoot(), projectId);
+  if (!isSafeProjectId(projectId)) throw new InvalidProjectIdError(projectId);
+  const root = path.resolve(projectsRoot());
+  const dir = path.resolve(root, projectId);
+  // Belt and braces: the charset already excludes '.' and the separator, but
+  // this is the check that still holds if someone loosens the charset later.
+  if (dir !== root && !dir.startsWith(root + path.sep)) {
+    throw new InvalidProjectIdError(projectId);
+  }
+  return dir;
 }
 
 export function projectJsonPath(projectId: string): string {

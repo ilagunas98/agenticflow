@@ -9,6 +9,7 @@ import { eventBus } from '../events/bus.js';
 import * as paths from '../projects/paths.js';
 import { getProject } from '../projects/projectStore.js';
 import type { SuggestionsSubmission } from '../projects/schemas.js';
+import { projectExists } from '../projects/projectStore.js';
 import { logger } from '../utils/logger.js';
 import { markScanned, scanRepo } from './repoScanner.js';
 import { recordSuggestions } from './suggestionStore.js';
@@ -140,7 +141,13 @@ export function getSuggestionGenerator(): SuggestionGenerator | undefined {
 export function triggerSuggestionScan(projectId: string): void {
   const generator = registered;
   if (!generator) return;
-  void generator.run(projectId).catch((err) => {
+  void (async () => {
+    // The project can be deleted between a stage completing and this running.
+    // This narrows that race; it does not close it — a subprocess already
+    // spawned against the old cwd keeps going until it fails on its own.
+    if (!(await projectExists(projectId))) return;
+    await generator.run(projectId);
+  })().catch((err) => {
     logger.warn({ projectId, err }, 'suggestion generation failed (non-fatal)');
   });
 }

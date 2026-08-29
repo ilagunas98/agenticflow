@@ -3,6 +3,18 @@ import { customAlphabet } from 'nanoid';
 const slugAlphabet = '0123456789abcdefghijklmnopqrstuvwxyz';
 const nanoSlug = customAlphabet(slugAlphabet, 8);
 
+/**
+ * Exactly the charset `slugify` can emit: lowercase alphanumerics joined by
+ * single dashes, never leading or trailing. Deliberately tighter than
+ * `[a-z0-9-]+` — `slugify` collapses dash runs and strips edge dashes, so
+ * `--`, `-x` and `x-` are not reachable project ids and rejecting them is free.
+ */
+export const PROJECT_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export function isSafeProjectId(id: string): boolean {
+  return PROJECT_ID_RE.test(id);
+}
+
 export function slugify(input: string): string {
   const base = input
     .toLowerCase()

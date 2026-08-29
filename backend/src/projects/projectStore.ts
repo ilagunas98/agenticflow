@@ -111,6 +111,20 @@ export async function createProject(input: {
   return project;
 }
 
+/**
+ * Removes a project's entire directory. Irreversible.
+ *
+ * Deliberately a recursive removal of `projectDir` rather than an enumeration of
+ * the paths in paths.ts: enumerating would miss `code/.git`, `code/.claude/agents`,
+ * every `loops/loop-NNNN/` subtree, and any stray sibling a stage left behind.
+ * The directory is the unit of ownership — `createProject` builds it, this
+ * removes it. The caller is responsible for every guard; by the time this runs,
+ * refusing is no longer possible.
+ */
+export async function deleteProject(projectId: string): Promise<void> {
+  await fs.rm(paths.projectDir(projectId), { recursive: true, force: true });
+}
+
 export async function getProject(projectId: string): Promise<Project> {
   if (!(await pathExists(paths.projectJsonPath(projectId)))) {
     throw new ProjectNotFoundError(projectId);

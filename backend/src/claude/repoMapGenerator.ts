@@ -6,7 +6,7 @@ import {
   writeRepoMap,
 } from '../knowledge/repoMap.js';
 import * as paths from '../projects/paths.js';
-import { getProject } from '../projects/projectStore.js';
+import { getProject, projectExists } from '../projects/projectStore.js';
 import type { RepoMapSubmission } from '../projects/schemas.js';
 import { logger } from '../utils/logger.js';
 import { claudeClient, type ClaudeClient } from './client.js';
@@ -127,6 +127,9 @@ export function getRepoMapGenerator(): RepoMapGenerator | undefined {
 export async function refreshRepoMap(projectId: string): Promise<boolean> {
   if (!config.repoMapEnabled) return false;
   try {
+    // Narrows (does not close) the race with a project deleted between a stage
+    // completing and this fire-and-forget refresh running.
+    if (!(await projectExists(projectId))) return false;
     if (!(await isRepoMapStale(projectId))) return false;
 
     const fingerprint = await repoFingerprint(projectId);
