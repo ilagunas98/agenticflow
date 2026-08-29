@@ -194,6 +194,22 @@ code {
   -webkit-backdrop-filter: blur(14px);
 }
 
+/* The brand and the actions must never be squeezed by the usage meters between
+   them: .row carries flex-wrap:wrap, so a squeezed actions group wraps the
+   "+ Feature" button onto a second line and grows the header — which in turn
+   detaches .nav-rail, whose sticky top is a fixed 61px. The meters are the only
+   flexible item in this row, and they clip rather than push. */
+.app-header > .brand,
+.app-header > .row {
+  flex-shrink: 0;
+}
+
+.app-header > .usage-banner {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .brand {
   display: inline-flex;
   align-items: center;
@@ -359,23 +375,32 @@ code {
 
 /* ---------- Usage banner ---------- */
 
+/* Lives inline in .app-header, between the brand and the actions — not a strip
+   of its own. So no background, border or full-width padding: the header
+   already provides those, and a second banded row below it made the chrome
+   read as two headers. */
 .usage-banner {
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  padding: var(--space-2) var(--space-6);
-  /* Neutral by default: this strip is always on screen, and a permanently green
-     banner would read as "good news right now" even at 90% utilization. The
-     success tint is reserved for .usage-banner-cheap. */
-  background: var(--bg-canvas-alt);
-  border-bottom: 1px solid var(--border);
+  min-width: 0;
   color: var(--text-secondary);
-  font-size: 0.85rem;
+  font-size: 0.8rem;
+  /* Never wrap. A wrapped banner grows .app-header past 64px, and .nav-rail's
+     sticky `top` is a fixed 61px — so a second line does not just look wrong,
+     it detaches the rail from the header. Content is shed at breakpoints
+     below instead. */
+  flex-wrap: nowrap;
+  white-space: nowrap;
 }
 
+/* The cheap-window state can no longer tint a full-width band, so it becomes a
+   pill — the same signal, sized to sit in a header row. */
 .usage-banner-cheap {
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-full);
   background: var(--status-success-soft);
-  border-bottom-color: color-mix(in srgb, var(--status-success) 30%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--status-success) 30%, transparent);
   color: var(--text-primary);
 }
 
@@ -383,7 +408,7 @@ code {
   display: flex;
   align-items: center;
   gap: var(--space-5);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   min-width: 0;
 }
 
@@ -436,7 +461,6 @@ code {
 }
 
 .usage-banner-dismiss {
-  margin-left: auto;
   background: none;
   border: none;
   color: var(--text-tertiary);
@@ -1249,6 +1273,17 @@ label {
   .app-main {
     padding: var(--space-5) var(--space-5);
   }
+  /* Keep the bars and percentages, drop the reset captions: at this width the
+     header still fits the meters, but not their prose. */
+  .usage-window-reset {
+    display: none;
+  }
+  .usage-banner {
+    gap: var(--space-3);
+  }
+  .usage-windows {
+    gap: var(--space-3);
+  }
 }
 
 @media (max-width: 720px) {
@@ -1281,24 +1316,20 @@ label {
   .app-header {
     padding: var(--space-3) var(--space-4);
   }
+  /* The header has room for a brand and one button at this width, and nothing
+     else — the meters would push the + Feature button off-screen. Plan usage is
+     secondary to acting on it, so it is the part that goes. */
   .usage-banner {
-    padding: var(--space-2) var(--space-4);
-    gap: var(--space-3);
-  }
-
-  .usage-windows {
-    gap: var(--space-3);
-  }
-
-  /* Drop the reset captions before the bars themselves — at this width the
-     percentage is the part worth keeping, and wrapping would double the height
-     of a strip that sits above every page. */
-  .usage-window-reset {
     display: none;
   }
+}
 
+/* The cheap-window prose is the first thing to go: below this width the pill,
+   its dot and the meters still fit, and they carry the same signal without the
+   sentence. Above it there is room for all of it. */
+@media (max-width: 1280px) {
   .usage-banner-note {
-    margin-left: 0;
+    display: none;
   }
 }
 
