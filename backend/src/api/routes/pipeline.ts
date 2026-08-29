@@ -14,12 +14,21 @@ import {
   startStage,
 } from '../../orchestrator/orchestrator.js';
 import { LoopLifecycleError } from '../../orchestrator/loopLifecycle.js';
-import { stageSchema } from '../../projects/schemas.js';
+import { scheduleTriggerSchema, stageSchema } from '../../projects/schemas.js';
 
-/** Either promote an existing ideation entry, or supply a fresh idea inline. */
+/**
+ * Either promote an existing ideation entry, or supply a fresh idea inline.
+ * `schedule` is optional on both branches: when present, orchestrator.ts's
+ * `startLoop` defers Planning's start (via the Task Scheduler) instead of
+ * auto-advancing into it immediately. See orchestrator.ts's `startLoop`.
+ */
 const startLoopBody = z.union([
-  z.object({ ideationEntryId: z.string().min(1) }),
-  z.object({ title: z.string().min(1), ideaMarkdown: z.string().min(1) }),
+  z.object({ ideationEntryId: z.string().min(1), schedule: scheduleTriggerSchema.optional() }),
+  z.object({
+    title: z.string().min(1),
+    ideaMarkdown: z.string().min(1),
+    schedule: scheduleTriggerSchema.optional(),
+  }),
 ]);
 
 const completeStubBody = z.object({
@@ -35,6 +44,9 @@ const reviewBody = z.object({
   editedContent: z.string().optional(),
   notes: z.string().optional(),
   rewindTo: stageSchema.optional(),
+  // Defer the next stage's start instead of auto-advancing immediately.
+  // See orchestrator.ts's `ApplyReviewInput.schedule`.
+  schedule: scheduleTriggerSchema.optional(),
 });
 
 function handlePipelineError(app: FastifyInstance, err: unknown): never {
@@ -63,9 +75,9 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/:id/loops', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const body = startLoopBody.parse(request.body);
+    const { schedule, ...loopInput } = startLoopBody.parse(request.body);
     try {
-      const state = await startLoop(id, body);
+      const state = await startLoop(id, loopInput, schedule);
       reply.code(201);
       return state;
     } catch (err) {

@@ -219,6 +219,26 @@ export function retentionLogPath(projectId: string): string {
 }
 
 /**
+ * Task Scheduler bookkeeping (orchestrator/scheduler.ts) — a sibling of
+ * `pipeline/` and `retention/` rather than nested inside `pipeline/`, for the
+ * same reason as `retentionDir`: `pipelineStore.ts` treats `pipeline/` as
+ * exclusively state-machine bookkeeping (history.jsonl/state.json).
+ */
+export function scheduleDir(projectId: string): string {
+  return path.join(projectDir(projectId), 'schedule');
+}
+
+/** At most one pending scheduled task per project. */
+export function scheduledTaskPath(projectId: string): string {
+  return path.join(scheduleDir(projectId), 'task.json');
+}
+
+/** Overwritten on every fire attempt (success or failure) — only the latest outcome matters to the UI. */
+export function scheduleLastRunPath(projectId: string): string {
+  return path.join(scheduleDir(projectId), 'last-run.json');
+}
+
+/**
  * App-level self-update state — deliberately a sibling of `projects/` rather
  * than inside it: it describes the *server's own* checkout, not any one
  * project, and must survive the restart an update causes.

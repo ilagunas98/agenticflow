@@ -12,6 +12,7 @@ import { projectExists } from '../projects/projectStore.js';
 import {
   type PipelineState,
   type ReviewDecision,
+  type ScheduleTrigger,
 } from '../projects/schemas.js';
 import { logger } from '../utils/logger.js';
 import { readFrontmatterDoc, writeFrontmatterDoc } from '../utils/markdown.js';
@@ -34,6 +35,7 @@ import {
 import { triggerMirrorSync } from './mirrorSync.js';
 import { triggerRemotePush } from './remoteSync.js';
 import { triggerRetentionPrune } from './retention.js';
+import { createScheduledTask, registerStageStarter } from './scheduler.js';
 import {
   canTransition,
   isClaudeStage,
@@ -42,6 +44,7 @@ import {
   REVIEW_GATES,
   type Stage,
 } from './stateMachine.js';
+import { OrchestratorError } from './errors.js';
 
 // Persistence lives in pipelineStore.ts (so loopLifecycle can share it without a
 // circular import); these stay exported from here since that is where the rest of
@@ -49,15 +52,11 @@ import {
 export { loadState, readHistory, rebuildStateFromHistory };
 export { canStartLoop, type StartLoopInput } from './loopLifecycle.js';
 
-export class OrchestratorError extends Error {
-  constructor(
-    message: string,
-    public readonly statusCode: number = 409,
-  ) {
-    super(message);
-    this.name = 'OrchestratorError';
-  }
-}
+// `OrchestratorError` itself now lives in ./errors.js — split out so
+// scheduler.ts can throw/catch it without importing this file (which imports
+// scheduler.ts, for the DI seam below). Re-exported here for backward
+// compatibility since every existing caller imports it from this module.
+export { OrchestratorError };
 
 export interface StageRunContext {
   projectId: string;
@@ -167,13 +166,23 @@ function scheduleAutoAdvance(
  * `startLoop` + auto-advance. Promoting an ideation entry is itself a "go"
  * signal, so the chain starts at Planning rather than making the human click
  * Start once at the front of an otherwise automatic pipeline.
+ *
+ * An optional `schedule` trigger replaces the immediate auto-advance with a
+ * deferred one: the loop still starts (ideation entry consumed, state parked
+ * on PLANNING/pending) synchronously as always — only *when Planning
+ * actually starts* changes.
  */
 export async function startLoop(
   projectId: string,
   input: LoopLifecycleStartInput,
+  schedule?: ScheduleTrigger,
 ): Promise<PipelineState> {
   const state = await startLoopInner(projectId, input);
-  scheduleAutoAdvance(projectId, state, 'loop started');
+  if (schedule) {
+    await createScheduledTask(projectId, state, schedule);
+  } else {
+    scheduleAutoAdvance(projectId, state, 'loop started');
+  }
   return state;
 }
 
@@ -366,6 +375,12 @@ export async function startStage(
   return running;
 }
 
+// Wires the DI seam scheduler.ts declares: unlike the other `register*` calls
+// in this codebase (which exist purely so tests can opt in), there is only
+// one real stage-starter implementation, so this is unconditional — pure
+// cycle-breaking, not a test seam.
+registerStageStarter(startStage);
+
 async function noteSpend(
   projectId: string,
   loopId: string,
@@ -535,6 +550,8 @@ export interface ApplyReviewInput {
   editedContent?: string;
   notes?: string;
   rewindTo?: Stage;
+  /** Defer the next stage's start instead of auto-advancing into it immediately. */
+  schedule?: ScheduleTrigger;
 }
 
 const REVIEW_JSON_PATH: Partial<Record<Stage, (projectId: string, loopId: string) => string>> = {
@@ -645,7 +662,16 @@ export async function applyReview(projectId: string, input: ApplyReviewInput): P
     !input.rewindTo &&
     RESUMABLE_REJECTION_RETRIES.has(nextStage);
 
-  scheduleAutoAdvance(projectId, updated, `${gateStage} ${input.status}`, { resumeIfAvailable });
+  // Everything above this point (review.json, the edited-artifact merge, the
+  // code/ revert on an IMPLEMENTATION_REVIEW rejection, agent-team promotion
+  // on approval) is synchronous and unconditional — a schedule only ever
+  // defers the *next stage's start*, never any of the review decision's own
+  // side effects.
+  if (input.schedule) {
+    await createScheduledTask(projectId, updated, input.schedule, { resumeIfAvailable });
+  } else {
+    scheduleAutoAdvance(projectId, updated, `${gateStage} ${input.status}`, { resumeIfAvailable });
+  }
 
   return updated;
 }

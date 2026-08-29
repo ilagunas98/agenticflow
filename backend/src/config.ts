@@ -117,6 +117,18 @@ const envSchema = z.object({
   // downstream (resolveKeepLoops), never here, so a misconfigured 0/1 is
   // visibly clamped rather than rejected at boot.
   RETENTION_KEEP_LOOPS: z.coerce.number().int().positive().default(20),
+  // --- Task Scheduler (orchestrator/scheduler.ts). Kill switch for the
+  // *background ticker* only — the preview/create/cancel routes work
+  // regardless, like RETENTION_ENABLED gates only the automatic prune trigger.
+  SCHEDULER_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  SCHEDULER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(60000),
+  // Added on top of a reset window's nominal duration to compute a scheduled
+  // task's fallbackAt — the unconditional "due" deadline that never depends on
+  // the experimental usage probe answering. See scheduler.ts's isDue.
+  SCHEDULER_FALLBACK_BUFFER_MS: z.coerce.number().int().nonnegative().default(900000),
 });
 
 const parsed = envSchema.parse(process.env);
@@ -156,6 +168,9 @@ export const config = {
     .filter(Boolean),
   retentionEnabled: parsed.RETENTION_ENABLED,
   retentionKeepLoops: parsed.RETENTION_KEEP_LOOPS,
+  schedulerEnabled: parsed.SCHEDULER_ENABLED,
+  schedulerPollIntervalMs: parsed.SCHEDULER_POLL_INTERVAL_MS,
+  schedulerFallbackBufferMs: parsed.SCHEDULER_FALLBACK_BUFFER_MS,
 } as const;
 
 export type AppConfig = typeof config;

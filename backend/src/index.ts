@@ -12,6 +12,7 @@ import {
 import { registerRepoMapGenerator, RepoMapGenerator } from './claude/repoMapGenerator.js';
 import { registerUsageProbe } from './claude/planUsageService.js';
 import { UsageProbe } from './claude/usageProbe.js';
+import { startScheduler } from './orchestrator/scheduler.js';
 import { AgentDesignStageHandler } from './orchestrator/stages/agentDesign.js';
 import { BugfixStageHandler } from './orchestrator/stages/bugfix.js';
 import { ImplementationStageHandler } from './orchestrator/stages/implementation.js';
@@ -64,6 +65,13 @@ async function main(): Promise<void> {
     enabled: config.autoAdvance,
     maxConcurrent: config.maxConcurrentStageRuns,
   });
+
+  // Background ticker for the Task Scheduler. Started only here, gated by its
+  // own kill switch (the preview/create/cancel routes work regardless) — never
+  // from a test file, exactly like the generators registered above.
+  if (config.schedulerEnabled) {
+    startScheduler(config.schedulerPollIntervalMs);
+  }
 
   const projects = await listProjects();
   await recoverAll(projects.map((p) => p.id));

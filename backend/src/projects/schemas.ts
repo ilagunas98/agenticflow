@@ -288,3 +288,56 @@ export const bugfixSubmissionSchema = z.object({
   learnings: z.array(bugfixLearningSchema).default([]),
 });
 export type BugfixSubmission = z.infer<typeof bugfixSubmissionSchema>;
+
+// --- Task Scheduler (orchestrator/scheduler.ts) ---
+// A schedule defers only the *next stage's start*; every synchronous side
+// effect of a review decision (or a loop start) still runs immediately.
+
+/**
+ * `'at'` is an explicit wall-clock deadline. The two `next_*_reset` triggers
+ * are tied to the Claude plan's rate-limit windows (`claude/planUsageService.ts`)
+ * — but that signal is experimental and may vanish (see CLAUDE.md's "usage API
+ * is experimental" note), which is exactly why `ScheduledTask.fallbackAt`
+ * exists: those two trigger types must never depend solely on the probe.
+ */
+export const scheduleTriggerSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('at'), runAt: z.string() }),
+  z.object({ type: z.literal('next_5h_reset') }),
+  z.object({ type: z.literal('next_weekly_reset') }),
+]);
+export type ScheduleTrigger = z.infer<typeof scheduleTriggerSchema>;
+
+/**
+ * At most one per project, stored at `schedule/task.json`. Creating a new one
+ * silently replaces any prior task (see `createScheduledTask`).
+ */
+export const scheduledTaskSchema = z.object({
+  id: z.string(),
+  loopId: z.string(),
+  stage: stageSchema,
+  trigger: scheduleTriggerSchema,
+  createdAt: z.string(),
+  /**
+   * Set only for `next_5h_reset`/`next_weekly_reset` triggers: `createdAt` +
+   * the window's nominal duration + `SCHEDULER_FALLBACK_BUFFER_MS`. `isDue`
+   * treats `now >= fallbackAt` as unconditionally due, regardless of what the
+   * (experimental, possibly-absent) usage probe reports — the fail-open
+   * guarantee that keeps the scheduler from silently stalling forever.
+   */
+  fallbackAt: z.string().optional(),
+  resumeIfAvailable: z.boolean().optional(),
+  resume: z.boolean().optional(),
+});
+export type ScheduledTask = z.infer<typeof scheduledTaskSchema>;
+
+/** Overwritten on every fire attempt (success or failure) — like `retention/log.json`. */
+export const scheduleRunLogSchema = z.object({
+  at: z.string(),
+  ok: z.boolean(),
+  taskId: z.string(),
+  loopId: z.string(),
+  stage: stageSchema,
+  trigger: scheduleTriggerSchema,
+  error: z.string().optional(),
+});
+export type ScheduleRunLog = z.infer<typeof scheduleRunLogSchema>;

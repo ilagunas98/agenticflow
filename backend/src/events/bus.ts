@@ -21,6 +21,14 @@ export type PipelineEventType =
   // App self-update. Published with projectId '*' since it concerns the server,
   // not a project — the GUI polls /api/app/update rather than subscribing.
   | 'app_update'
+  // Task Scheduler (orchestrator/scheduler.ts). NOTE: this union is duplicated
+  // by convention in frontend/src/api/useProjectEvents.ts — keep them in sync.
+  // Payload: `{ task: ScheduledTask }`.
+  | 'schedule_created'
+  // Payload: `{ task: ScheduledTask }`.
+  | 'schedule_cancelled'
+  // Payload: `{ ok: boolean, taskId, loopId, stage, trigger, error? }`.
+  | 'schedule_fired'
   // Terminal for this projectId. Published immediately BEFORE the directory is
   // removed, while subscribers are still attached, so open tabs can close their
   // own EventSource; the bus then drops every listener for the id.
