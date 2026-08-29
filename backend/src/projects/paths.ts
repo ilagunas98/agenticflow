@@ -205,6 +205,20 @@ export function sessionIndexPath(projectId: string): string {
 }
 
 /**
+ * Retention bookkeeping (orchestrator/retention.ts) — a sibling of `pipeline/`
+ * rather than nested inside it, since `pipelineStore.ts` treats `pipeline/` as
+ * exclusively state-machine bookkeeping (history.jsonl/state.json).
+ */
+export function retentionDir(projectId: string): string {
+  return path.join(projectDir(projectId), 'retention');
+}
+
+/** Overwritten on every run — only the outcome of the most recent prune matters to the UI. */
+export function retentionLogPath(projectId: string): string {
+  return path.join(retentionDir(projectId), 'log.json');
+}
+
+/**
  * App-level self-update state — deliberately a sibling of `projects/` rather
  * than inside it: it describes the *server's own* checkout, not any one
  * project, and must survive the restart an update causes.

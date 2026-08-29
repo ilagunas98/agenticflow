@@ -105,6 +105,18 @@ const envSchema = z.object({
   UPDATE_VERIFY_COMMANDS: z
     .string()
     .default('npm run typecheck --workspace backend,npm run build --workspace frontend'),
+  // --- Artifact retention (orchestrator/retention.ts). Kill switch for the
+  // *automatic* loop-close trigger only; the manual preview/prune API routes
+  // work regardless, like the manual remote push route works with
+  // AUTO_PUSH_ENABLED=false.
+  RETENTION_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  // How many of the most recent loops to keep. A hard floor of 2 is applied
+  // downstream (resolveKeepLoops), never here, so a misconfigured 0/1 is
+  // visibly clamped rather than rejected at boot.
+  RETENTION_KEEP_LOOPS: z.coerce.number().int().positive().default(20),
 });
 
 const parsed = envSchema.parse(process.env);
@@ -142,6 +154,8 @@ export const config = {
   updateVerifyCommands: parsed.UPDATE_VERIFY_COMMANDS.split(',')
     .map((c) => c.trim())
     .filter(Boolean),
+  retentionEnabled: parsed.RETENTION_ENABLED,
+  retentionKeepLoops: parsed.RETENTION_KEEP_LOOPS,
 } as const;
 
 export type AppConfig = typeof config;

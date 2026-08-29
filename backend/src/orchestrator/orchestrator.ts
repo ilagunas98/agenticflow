@@ -33,6 +33,7 @@ import {
 } from './pipelineStore.js';
 import { triggerMirrorSync } from './mirrorSync.js';
 import { triggerRemotePush } from './remoteSync.js';
+import { triggerRetentionPrune } from './retention.js';
 import {
   canTransition,
   isClaudeStage,
@@ -457,6 +458,10 @@ export async function completeStage(projectId: string, summary: string): Promise
     // deliberately: the dev copy is the side that just produced work, so it
     // publishes first and this repo fast-forwards onto it.
     triggerMirrorSync(projectId);
+    // Loop-count-based artifact retention: same trigger point, unrelated
+    // subtree (loops/ + claude-sessions/), so ordering relative to the two
+    // git-touching triggers above is not load-bearing.
+    triggerRetentionPrune(projectId, 'loop_completed');
   }
 
   eventBus.publish({

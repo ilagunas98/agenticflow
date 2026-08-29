@@ -15,6 +15,9 @@ export type PipelineEventType =
   // git/remoteClient.ts's scrubSecrets.
   | 'remote_push'
   | 'mirror_sync'
+  // Payload: `{ ok, trigger: 'manual' | 'loop_completed', keepLoops,
+  // prunedLoopIds, removedSessionKeys, bytesFreed, error? }`.
+  | 'retention_pruned'
   // App self-update. Published with projectId '*' since it concerns the server,
   // not a project — the GUI polls /api/app/update rather than subscribing.
   | 'app_update'

@@ -54,3 +54,38 @@ export async function getSession(
   const index = await readIndex(projectId);
   return index[key(loopId, stage)];
 }
+
+/**
+ * Every key in the index, keyed by `{loopId, stage}` — used by retention's
+ * preview to compute which keys *would* be removed without mutating anything.
+ */
+export async function listSessionKeys(projectId: string): Promise<string[]> {
+  const index = await readIndex(projectId);
+  return Object.keys(index);
+}
+
+/**
+ * Removes every session entry whose loopId (the part of `${loopId}:${stage}`
+ * before the colon) is in `loopIdsToRemove`. Only the *active* loop's session
+ * is ever resumable (`orchestrator.ts` only looks up
+ * `state.currentLoopId`/`state.currentStage`), so pruning any other loop's
+ * keys is always safe for Resume. A no-op index (nothing to remove, or no
+ * index file at all) writes nothing and returns an empty array.
+ */
+export async function pruneSessions(projectId: string, loopIdsToRemove: string[]): Promise<string[]> {
+  if (loopIdsToRemove.length === 0) return [];
+  const toRemove = new Set(loopIdsToRemove);
+  const index = await readIndex(projectId);
+  const removed: string[] = [];
+  for (const k of Object.keys(index)) {
+    const loopId = k.split(':')[0] ?? k;
+    if (toRemove.has(loopId)) {
+      delete index[k];
+      removed.push(k);
+    }
+  }
+  if (removed.length > 0) {
+    await writeIndex(projectId, index);
+  }
+  return removed;
+}

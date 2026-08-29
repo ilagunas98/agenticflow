@@ -18,6 +18,7 @@ export type PipelineEventType =
   // rather than subscribing, so nothing listens for it — it is here to keep this
   // union in step with events/bus.ts.
   | 'app_update'
+  | 'retention_pruned'
   // Terminal for this project: the directory is gone by the time it arrives.
   | 'project_deleted';
 
@@ -98,6 +99,11 @@ export function useProjectEvents(projectId: string | undefined) {
         setDeleted(true);
         void queryClient.invalidateQueries({ queryKey: ['projects'] });
       }
+      // An automatic prune at loop close can invalidate a preview an open tab
+      // is already showing (e.g. a "would prune" list that's just been pruned).
+      if (event.type === 'retention_pruned') {
+        void queryClient.invalidateQueries({ queryKey: ['retention', projectId] });
+      }
     };
 
     const types: PipelineEventType[] = [
@@ -113,6 +119,7 @@ export function useProjectEvents(projectId: string | undefined) {
       'remote_push',
       'mirror_sync',
       'project_deleted',
+      'retention_pruned',
     ];
     for (const type of types) source.addEventListener(type, handle);
 

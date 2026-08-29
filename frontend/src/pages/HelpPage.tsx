@@ -10,6 +10,7 @@ const SECTIONS = [
   { id: 'ssh', label: 'Using SSH instead' },
   { id: 'server-settings', label: 'Server settings' },
   { id: 'updating', label: 'Updating this app' },
+  { id: 'retention', label: 'Artifact retention' },
 ];
 
 function Code({ children }: { children: React.ReactNode }) {
@@ -589,6 +590,90 @@ export function HelpPage() {
                       <span className="mono">600000</span>
                     </td>
                     <td>How long verification may take before it&apos;s abandoned and the update refused.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="help-section" id="retention">
+            <h2>Artifact retention</h2>
+            <p>
+              Every loop leaves a <span className="mono">loops/loop-NNNN/</span> directory — its plan, staged agent
+              team, diffs, and reports — and a growing entry in the project&apos;s session index. A long-lived project
+              would carry that forever, so once a project has more finished loops than the configured window, the
+              oldest ones are removed automatically each time a loop closes. It&apos;s conservative by default: only
+              loop-count is considered (not age or size), and the two most recent loops are never touched no matter
+              how the window is configured.
+            </p>
+
+            <h3>What gets pruned, and what never does</h3>
+            <ul>
+              <li>
+                <strong>Pruned:</strong> the <span className="mono">loops/loop-NNNN/</span> directory for any loop
+                past the keep window, and its entries in <span className="mono">claude-sessions/session-index.json</span>.
+                Only the currently active loop&apos;s session is ever resumable, so removing an older loop&apos;s
+                session entries never breaks Resume.
+              </li>
+              <li>
+                <strong>Never pruned:</strong> the two most recent loops (Planning looks back exactly one loop when
+                assembling context for the next one), <span className="mono">pipeline/history.jsonl</span> and{' '}
+                <span className="mono">pipeline/state.json</span> (the pipeline&apos;s source of truth), and{' '}
+                <span className="mono">knowledge/</span> (the durable, already-distilled learnings — not loop-scoped
+                storage in the first place).
+              </li>
+              <li>
+                <strong>Left alone on purpose:</strong> the Claude Agent SDK&apos;s own transcripts under{' '}
+                <span className="mono">~/.claude/projects/</span>. Their directory names come from a private SDK
+                slugging rule this app doesn&apos;t reimplement, the same reason project deletion doesn&apos;t touch
+                them either.
+              </li>
+            </ul>
+
+            <p>
+              The project page&apos;s <strong>Artifact retention</strong> panel shows what the next automatic prune
+              would remove before it happens, and a <strong>Prune now</strong> button to run it early — both call the
+              same read-only planning step, so the preview can never drift from what pruning actually does.
+            </p>
+
+            <p className="callout-info">
+              Deleting is not reversible here. The default window (20 loops) is deliberately well short of the point
+              a project starts to feel the weight of old artifacts, and it&apos;s a single server-wide setting — there
+              is no per-project override in this version.
+            </p>
+
+            <div className="help-table-wrap">
+              <table className="help-table">
+                <thead>
+                  <tr>
+                    <th>Setting</th>
+                    <th>Default</th>
+                    <th>What it does</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <span className="mono">RETENTION_ENABLED</span>
+                    </td>
+                    <td>
+                      <span className="mono">true</span>
+                    </td>
+                    <td>
+                      Kill switch for the <em>automatic</em> loop-close prune only. The preview and manual{' '}
+                      <span className="mono">Prune now</span> action work regardless.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <span className="mono">RETENTION_KEEP_LOOPS</span>
+                    </td>
+                    <td>
+                      <span className="mono">20</span>
+                    </td>
+                    <td>
+                      How many of the most recent loops to keep. Always clamped to at least 2, however this is set.
+                    </td>
                   </tr>
                 </tbody>
               </table>

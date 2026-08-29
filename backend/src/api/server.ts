@@ -10,6 +10,7 @@ import { knowledgeRoutes } from './routes/knowledge.js';
 import { ideationRoutes } from './routes/ideation.js';
 import { remoteRoutes } from './routes/remote.js';
 import { usageRoutes } from './routes/usage.js';
+import { retentionRoutes } from './routes/retention.js';
 import { updateRoutes } from './routes/update.js';
 
 export async function buildServer(): Promise<FastifyInstance> {
@@ -43,6 +44,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await app.register(knowledgeRoutes, { prefix: '/api/projects' });
   await app.register(ideationRoutes, { prefix: '/api/projects' });
   await app.register(remoteRoutes, { prefix: '/api/projects' });
+  await app.register(retentionRoutes, { prefix: '/api/projects' });
   // App-level rather than per-project: this one is about the server itself.
   await app.register(updateRoutes, { prefix: '/api/app' });
   await app.register(usageRoutes, { prefix: '/api/app' });

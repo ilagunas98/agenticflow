@@ -21,6 +21,7 @@ import { StageTimeline } from '../components/StageTimeline';
 import { StatusBadge } from '../components/StatusBadge';
 import { LiveOutputStream } from '../components/LiveOutputStream';
 import { RemotePanel } from '../components/RemotePanel';
+import { RetentionPanel } from '../components/RetentionPanel';
 
 const CLAUDE_STAGES: Stage[] = ['PLANNING', 'AGENT_DESIGN', 'IMPLEMENTATION', 'BUGFIX'];
 const STARTABLE_STATUSES = new Set(['pending', 'rejected', 'failed', 'failed_interrupted']);
@@ -338,6 +339,8 @@ export function ProjectDetailPage() {
       {state && <SpendSummary state={state} spend={spend} />}
 
       <RemotePanel projectId={projectId} />
+
+      <RetentionPanel projectId={projectId} />
 
       <div className="section">
         <LiveOutputStream events={events} connected={connected} />

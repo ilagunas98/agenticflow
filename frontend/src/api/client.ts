@@ -294,6 +294,35 @@ export interface PushRemoteResult {
   commitSkipped?: 'disabled' | 'clean' | 'stage-running';
 }
 
+// --- Artifact retention (backend/src/orchestrator/retention.ts). Loop-count-based,
+// conservative-by-default pruning of old `loops/<loopId>/` directories and
+// their session-index entries.
+export interface RetentionPlan {
+  keepLoops: number;
+  keptLoopIds: string[];
+  pruneLoopIds: string[];
+  sessionKeysToPrune: string[];
+  estimatedBytes: number;
+}
+
+export interface RetentionPruneResult {
+  at: string;
+  ok: boolean;
+  trigger: 'manual' | 'loop_completed';
+  keepLoops: number;
+  prunedLoopIds: string[];
+  removedSessionKeys: string[];
+  bytesFreed: number;
+  error?: string;
+}
+
+export interface RetentionInfo {
+  enabled: boolean;
+  keepLoops: number;
+  plan: RetentionPlan;
+  lastPrune?: RetentionPruneResult;
+}
+
 export const STAGES = [
   'IDEATION',
   'PLANNING',
@@ -563,6 +592,13 @@ export const api = {
       body: JSON.stringify(opts),
     }),
   adoptRemote: (id: string) => requestRemote<RemoteInfo>(`/api/projects/${id}/remote/adopt`, { method: 'POST' }),
+  getRetentionPreview: (id: string, keepLoops?: number) =>
+    request<RetentionInfo>(`/api/projects/${id}/retention${keepLoops ? `?keepLoops=${keepLoops}` : ''}`),
+  pruneRetention: (id: string, keepLoops?: number) =>
+    request<RetentionPruneResult>(`/api/projects/${id}/retention/prune`, {
+      method: 'POST',
+      body: JSON.stringify(keepLoops ? { keepLoops } : {}),
+    }),
 
   // App self-update — see `requestUpdate` for why these don't use `request`.
   getUpdate: (opts: { refresh?: boolean } = {}) =>
