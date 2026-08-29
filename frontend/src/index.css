@@ -477,6 +477,44 @@ code {
   color: var(--status-review);
 }
 
+/* Badge colour modifiers. `.badge` deliberately sets no colour, which meant
+   every call site inlined its own palette object — ten of them, drifting. */
+.badge-neutral {
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+}
+
+.badge-violet {
+  color: var(--accent-violet);
+  background: var(--accent-soft);
+  border-color: var(--border-accent);
+}
+
+.badge-cyan {
+  color: var(--accent-cyan);
+  background: rgba(34, 211, 238, 0.12);
+  border-color: rgba(34, 211, 238, 0.3);
+}
+
+.badge-success {
+  color: var(--status-success);
+  background: var(--status-success-soft);
+  border-color: color-mix(in srgb, var(--status-success) 25%, transparent);
+}
+
+.badge-warn {
+  color: var(--status-review);
+  background: var(--status-review-soft);
+  border-color: color-mix(in srgb, var(--status-review) 25%, transparent);
+}
+
+.badge-danger {
+  color: var(--status-danger);
+  background: var(--status-danger-soft);
+  border-color: color-mix(in srgb, var(--status-danger) 25%, transparent);
+}
+
 /* ---------- Overview: filters and project cards ---------- */
 
 .filter-bar {
@@ -1132,16 +1170,6 @@ label {
   50% {
     opacity: 0.6;
     box-shadow: 0 0 0 4px transparent;
-  }
-}
-
-@keyframes pulse-glow {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 rgba(139, 92, 246, 0.35);
-  }
-  50% {
-    box-shadow: 0 0 0 6px rgba(139, 92, 246, 0);
   }
 }
 

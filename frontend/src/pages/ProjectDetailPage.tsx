@@ -220,13 +220,8 @@ export function ProjectDetailPage() {
             <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
               {autoAdvance && (
                 <span
-                  className="badge"
+                  className="badge badge-cyan"
                   title="Approving a gate starts the next stage automatically. Gates themselves are never auto-approved."
-                  style={{
-                    color: 'var(--accent-cyan)',
-                    background: 'rgba(34,211,238,0.1)',
-                    borderColor: 'rgba(34,211,238,0.25)',
-                  }}
                 >
                   Auto-advance
                 </span>
