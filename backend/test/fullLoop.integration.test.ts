@@ -348,6 +348,12 @@ describe('Full loop: Planning -> Agent Design -> promotion -> Implementation -> 
     expect(diff).toContain('hello.txt');
     expect(diff).not.toContain('.claude/agents'); // excluded from the implementation diff
 
+    // The diffstat written beside it: Bug Fix always sees the whole change's
+    // shape from this, even when the diff body above is truncated for its prompt.
+    const stat = await fs.readFile(paths.implementationChangesStatPath(PROJECT_ID, loopId), 'utf8');
+    expect(stat).toContain('hello.txt');
+    expect(stat).not.toContain('.claude/agents');
+
     const completionRaw = await fs.readFile(paths.implementationCompletionPath(PROJECT_ID, loopId), 'utf8');
     expect(implementationCompletionSchema.parse(JSON.parse(completionRaw)).summary).toContain('hello.txt');
 

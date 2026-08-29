@@ -92,6 +92,16 @@ export function implementationChangesDiffPath(projectId: string, loopId: string)
   return path.join(implementationDir(projectId, loopId), 'changes.diff');
 }
 
+/**
+ * The `--stat` summary of the same change. Tiny and deterministic, and it
+ * survives the diff body being truncated for a prompt — so a downstream stage
+ * always sees the *shape* of the whole change even when it only gets part of
+ * the text.
+ */
+export function implementationChangesStatPath(projectId: string, loopId: string): string {
+  return path.join(implementationDir(projectId, loopId), 'changes.stat');
+}
+
 export function implementationCompletionPath(projectId: string, loopId: string): string {
   return path.join(implementationDir(projectId, loopId), 'completion.json');
 }
@@ -129,6 +139,16 @@ export function knowledgeJsonlPath(projectId: string): string {
 
 export function knowledgeIndexPath(projectId: string): string {
   return path.join(knowledgeDir(projectId), 'knowledge-index.md');
+}
+
+/**
+ * The maintained orientation map for this project's `code/` tree. App-owned and
+ * deliberately *outside* `code/`: an IMPLEMENTATION_REVIEW rejection hard-resets
+ * that tree, and `triggerRemotePush` publishes it to the user's own remote —
+ * a map living there would be destroyed by the first and leaked by the second.
+ */
+export function repoMapPath(projectId: string): string {
+  return path.join(knowledgeDir(projectId), 'repo-map.md');
 }
 
 export function codeDir(projectId: string): string {

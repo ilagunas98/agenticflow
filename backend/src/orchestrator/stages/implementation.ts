@@ -7,7 +7,7 @@ import {
   buildImplementationCompletionServer,
   MARK_IMPLEMENTATION_COMPLETE_MCP_NAME,
 } from '../../claude/tools/submissionTools.js';
-import { currentSha, diffSince } from '../../git/gitClient.js';
+import { currentSha, diffSince, diffStatSince } from '../../git/gitClient.js';
 import * as paths from '../../projects/paths.js';
 import { getProject } from '../../projects/projectStore.js';
 import { logger } from '../../utils/logger.js';
@@ -58,7 +58,17 @@ export class ImplementationStageHandler implements StageHandler {
         cwd,
         // Real coding work benefits from Claude Code's baseline conventions-awareness,
         // unlike the other three (document-producing) stages, which use a fully custom prompt.
-        systemPrompt: { type: 'preset', preset: 'claude_code', append: systemPromptAppend },
+        // `excludeDynamicSections` strips the per-user sections (cwd, auto-memory,
+        // git status) from the preset so the cacheable prefix stays byte-stable
+        // across runs and projects; the SDK re-injects them as the first user
+        // message, so nothing is lost. Note this option is a no-op for a
+        // plain-string systemPrompt, which is why only this stage sets it.
+        systemPrompt: {
+          type: 'preset',
+          preset: 'claude_code',
+          append: systemPromptAppend,
+          excludeDynamicSections: true,
+        },
         tools: IMPLEMENTATION_TOOLS,
         allowedTools: [...IMPLEMENTATION_TOOLS, MARK_IMPLEMENTATION_COMPLETE_MCP_NAME],
         // Full autonomy per the user's explicit decision — no per-tool allowlist gating,
@@ -67,6 +77,11 @@ export class ImplementationStageHandler implements StageHandler {
         allowDangerouslySkipPermissions: true,
         maxTurns: config.stageBudgets.IMPLEMENTATION.maxTurns,
         mcpServers: { submissions: submissionsServer },
+        // Only project-scoped settings. Omitting this loads the *operator's*
+        // ~/.claude settings into every run, which makes a stage's prompt depend
+        // on which machine the server happens to run on and silently invalidates
+        // the shared cache prefix.
+        settingSources: ['project' as const],
         // Relies on the Agent SDK's normal filesystem-based subagent discovery of
         // code/.claude/agents/*.md (populated by promotion) — deliberately NOT passing
         // a programmatic `agents` option here.
@@ -81,6 +96,10 @@ export class ImplementationStageHandler implements StageHandler {
     // it here — this diff is specifically "what did the Implementation stage change".
     const diff = await diffSince(cwd, preStageSha, ['.claude/agents']);
     await fs.writeFile(paths.implementationChangesDiffPath(ctx.projectId, ctx.loopId), diff, 'utf8');
+    // The diffstat alongside it: tiny, and it still describes the whole change
+    // when Bug Fix has to truncate the diff body to fit its prompt budget.
+    const diffStat = await diffStatSince(cwd, preStageSha, ['.claude/agents']);
+    await fs.writeFile(paths.implementationChangesStatPath(ctx.projectId, ctx.loopId), diffStat, 'utf8');
 
     publishCost(ctx, result);
     logger.info(
@@ -93,6 +112,7 @@ export class ImplementationStageHandler implements StageHandler {
         `Implementation completed ${runSuffix(result, Boolean(ctx.resumeSessionId))} ` +
         `Diff captured (${diff.length} bytes).`,
       costUsd: result.costUsd,
+      tokens: result.tokens,
     };
   }
 }

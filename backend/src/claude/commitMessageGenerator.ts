@@ -6,6 +6,7 @@ import * as paths from '../projects/paths.js';
 import { getProject } from '../projects/projectStore.js';
 import type { CommitMessageSubmission } from '../projects/schemas.js';
 import { logger } from '../utils/logger.js';
+import { MAX_INLINE_DIFF_CHARS, truncateForPrompt } from './promptBudget.js';
 
 const COMMIT_MESSAGE_TOOLS = ['Read', 'Grep', 'Glob'];
 
@@ -13,11 +14,8 @@ const COMMIT_MESSAGE_TOOLS = ['Read', 'Grep', 'Glob'];
 // working tree behind. Truncate hard rather than paying for (or blowing the
 // context on) a 40k-line diff — the file list plus a representative slice is
 // enough to write a subject line, and the fallback covers the rest.
-const MAX_DIFF_CHARS = 24_000;
-
-function truncate(text: string, max = MAX_DIFF_CHARS): string {
-  if (text.length <= max) return text;
-  return `${text.slice(0, max)}\n\n[... diff truncated at ${max} characters ...]`;
+function truncate(text: string, max = MAX_INLINE_DIFF_CHARS): string {
+  return truncateForPrompt(text, max, 'diff');
 }
 
 /** `subject` + blank line + `body`, which is the shape git itself expects. */

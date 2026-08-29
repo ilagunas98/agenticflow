@@ -17,8 +17,27 @@ function formatEvent(event: PipelineEvent): { icon: string; text: string; tone?:
       return { icon: '\u{1F527}', text: `${name}${input ? ` ${input}` : ''}` };
     }
     case 'cost': {
-      const data = event.data as { costUsd?: number; numTurns?: number } | undefined;
-      return { icon: '\u{1F4B0}', text: `$${data?.costUsd?.toFixed(4) ?? '?'} · ${data?.numTurns ?? '?'} turns`, tone: 'var(--text-tertiary)' };
+      const data = event.data as
+        | {
+            costUsd?: number;
+            numTurns?: number;
+            tokens?: { inputTokens?: number; cacheReadInputTokens?: number; cacheCreationInputTokens?: number };
+            cacheHitRate?: number;
+          }
+        | undefined;
+      const input =
+        (data?.tokens?.inputTokens ?? 0) +
+        (data?.tokens?.cacheReadInputTokens ?? 0) +
+        (data?.tokens?.cacheCreationInputTokens ?? 0);
+      // Absent for a run that reported no usage, so show nothing rather than 0.
+      const tokenText = input > 0 ? ` · ${Math.round(input / 1000)}k in` : '';
+      const cacheText =
+        data?.cacheHitRate !== undefined ? ` · ${Math.round(data.cacheHitRate * 100)}% cached` : '';
+      return {
+        icon: '\u{1F4B0}',
+        text: `$${data?.costUsd?.toFixed(4) ?? '?'} · ${data?.numTurns ?? '?'} turns${tokenText}${cacheText}`,
+        tone: 'var(--text-tertiary)',
+      };
     }
     case 'stage_completed':
       return { icon: '✅', text: `Completed → ${event.stage}`, tone: 'var(--status-success)' };

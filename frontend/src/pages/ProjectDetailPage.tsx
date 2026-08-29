@@ -30,6 +30,27 @@ function titleCase(stage: string): string {
  * its cap refuses to start, so this is the thing to look at when a Start button
  * starts returning an error instead of running.
  */
+function formatTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+  return String(n);
+}
+
+/**
+ * Input tokens and what share of them came from cache. Absent for records
+ * written before token accounting existed, so it renders nothing rather than
+ * a row of zeroes.
+ */
+function tokenLine(record: SpendRecord): string | null {
+  const input = record.inputTokens ?? 0;
+  const cacheRead = record.cacheReadInputTokens ?? 0;
+  const cacheWrite = record.cacheCreationInputTokens ?? 0;
+  const total = input + cacheRead + cacheWrite;
+  if (total === 0) return null;
+  const pct = Math.round((cacheRead / total) * 100);
+  return `${formatTokens(total)} in · ${pct}% cached`;
+}
+
 function SpendSummary({
   state,
   spend,
@@ -47,10 +68,19 @@ function SpendSummary({
 
   if (rows.length === 0) return null;
   const total = rows.reduce((sum, r) => sum + (r.record?.costUsd ?? 0), 0);
+  const totalTokens = rows.reduce(
+    (sum, r) => sum + (r.record?.inputTokens ?? 0) + (r.record?.cacheReadInputTokens ?? 0),
+    0,
+  );
 
   return (
     <div className="section">
-      <div className="section-title">Spend this loop — ${total.toFixed(3)}</div>
+      <div className="section-title">
+        Spend this loop — ${total.toFixed(3)}
+        {totalTokens > 0 && (
+          <span className="muted" style={{ fontWeight: 400 }}> · {formatTokens(totalTokens)} input tokens</span>
+        )}
+      </div>
       <div className="row" style={{ gap: 'var(--space-4)', flexWrap: 'wrap' }}>
         {rows.map(({ stage, record, budget }) => {
           const exhausted = budget ? record!.costUsd >= budget.maxBudgetUsd : false;
@@ -73,6 +103,9 @@ function SpendSummary({
                 {record!.runs} run{record!.runs === 1 ? '' : 's'}
                 {exhausted && ' · budget exhausted'}
               </div>
+              {tokenLine(record!) && (
+                <div className="muted mono" style={{ fontSize: '0.68rem' }}>{tokenLine(record!)}</div>
+              )}
             </div>
           );
         })}

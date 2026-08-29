@@ -92,6 +92,14 @@ export async function createProject(input: {
     '# Knowledge Index\n\nNo learnings recorded yet.\n',
     'utf8',
   );
+  // Placeholder only. The real map is built on first use by ensureRepoMap and
+  // refreshed by the repo-map generator; seeding it here just means the file
+  // always exists, exactly as the knowledge index does.
+  await fs.writeFile(
+    paths.repoMapPath(id),
+    '# Repository map\n\nThe repository is empty — no tracked files yet.\n',
+    'utf8',
+  );
 
   const git = simpleGit(paths.codeDir(id));
   await git.init();

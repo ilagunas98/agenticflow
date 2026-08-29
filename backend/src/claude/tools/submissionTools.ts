@@ -12,7 +12,9 @@ import {
   commitMessageSubmissionSchema,
   type CommitMessageSubmission,
   releaseNotesSubmissionSchema,
+  repoMapSubmissionSchema,
   type ReleaseNotesSubmission,
+  type RepoMapSubmission,
   suggestionsSubmissionSchema,
   type SuggestionsSubmission,
 } from '../../projects/schemas.js';
@@ -29,6 +31,7 @@ export const SUBMIT_LEARNINGS_TOOL = 'submit_learnings';
 export const SUBMIT_SUGGESTIONS_TOOL = 'submit_suggestions';
 export const SUBMIT_COMMIT_MESSAGE_TOOL = 'submit_commit_message';
 export const SUBMIT_RELEASE_NOTES_TOOL = 'submit_release_notes';
+export const SUBMIT_REPO_MAP_TOOL = 'submit_repo_map';
 
 /** MCP tool names are namespaced as mcp__<serverName>__<toolName> when Claude calls them. */
 const mcpName = (toolName: string) => `mcp__${SUBMISSIONS_SERVER_NAME}__${toolName}`;
@@ -40,6 +43,7 @@ export const SUBMIT_LEARNINGS_MCP_NAME = mcpName(SUBMIT_LEARNINGS_TOOL);
 export const SUBMIT_SUGGESTIONS_MCP_NAME = mcpName(SUBMIT_SUGGESTIONS_TOOL);
 export const SUBMIT_COMMIT_MESSAGE_MCP_NAME = mcpName(SUBMIT_COMMIT_MESSAGE_TOOL);
 export const SUBMIT_RELEASE_NOTES_MCP_NAME = mcpName(SUBMIT_RELEASE_NOTES_TOOL);
+export const SUBMIT_REPO_MAP_MCP_NAME = mcpName(SUBMIT_REPO_MAP_TOOL);
 
 export interface SubmissionContext {
   projectId: string;
@@ -348,6 +352,56 @@ export function buildCommitMessageServer(onSubmitted: (submission: CommitMessage
  * runs against the repo the server itself is running from, which is the
  * strongest possible reason to keep it incapable of writing anything.
  */
+/**
+ * The repo-map generator's MCP server. Capture-only: it hands the submission
+ * back to the caller, which owns rendering and persistence — the map is not a
+ * pipeline gate, so nothing here writes.
+ */
+export function buildRepoMapServer(onSubmitted: (submission: RepoMapSubmission) => void) {
+  const submitRepoMap = tool(
+    SUBMIT_REPO_MAP_TOOL,
+    'Submit the orientation map for this repository. Call this exactly once. This is the ONLY way to finish.',
+    {
+      overview: z
+        .string()
+        .min(1)
+        .describe(
+          'A few sentences: what this codebase is, how it is laid out, and how its parts fit together. Written for someone who has never opened it.',
+        ),
+      modules: z
+        .array(
+          z.object({
+            path: z.string().min(1).describe('Repo-relative path to the directory or file.'),
+            purpose: z.string().min(1).describe('What lives here and what it is responsible for.'),
+          }),
+        )
+        .default([])
+        .describe('The modules that carry the substance. Skip generated output, fixtures, and vendored code.'),
+      entryPoints: z
+        .array(z.string().min(1))
+        .default([])
+        .describe('The files someone should read first to understand how execution starts.'),
+      conventions: z
+        .array(z.string().min(1))
+        .default([])
+        .describe('Rules a contributor must follow here — testing, naming, structure, error handling.'),
+      gotchas: z
+        .array(z.string().min(1))
+        .default([])
+        .describe('Non-obvious traps a newcomer would otherwise hit. Empty if there are none; never invent one.'),
+    },
+    async (args) => {
+      const submission = repoMapSubmissionSchema.parse(args);
+      onSubmitted(submission);
+      return {
+        content: [{ type: 'text' as const, text: 'Repository map recorded. You may end your turn now.' }],
+      };
+    },
+  );
+
+  return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitRepoMap] });
+}
+
 export function buildReleaseNotesServer(onSubmitted: (submission: ReleaseNotesSubmission) => void) {
   const submitReleaseNotes = tool(
     SUBMIT_RELEASE_NOTES_TOOL,

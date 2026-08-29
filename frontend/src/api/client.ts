@@ -346,6 +346,14 @@ export interface SpendRecord {
   costUsd: number;
   runs: number;
   updatedAt: string;
+  /**
+   * Cumulative tokens for this `{loop, stage}` bucket. All optional — ledgers
+   * written before token accounting existed omit them entirely.
+   */
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
 }
 
 export interface StageBudget {

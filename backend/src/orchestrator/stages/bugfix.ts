@@ -16,9 +16,9 @@ export class BugfixStageHandler implements StageHandler {
 
   async run(ctx: StageRunContext): Promise<StageRunResult> {
     const project = await getProject(ctx.projectId);
-    const { systemPrompt, userPrompt } = await assembleBugfixContext(project, ctx.loopId, {
-      rejectionNotes: ctx.rejectionNotes,
-    });
+    // No rejection notes: BUGFIX is followed by IDEATION, not a review gate, so
+    // it can never be rejected and redone.
+    const { systemPrompt, userPrompt } = await assembleBugfixContext(project, ctx.loopId);
 
     const submissionsServer = buildBugfixSubmissionServer({ projectId: ctx.projectId, loopId: ctx.loopId });
     const cwd = paths.codeDir(ctx.projectId);
@@ -35,6 +35,11 @@ export class BugfixStageHandler implements StageHandler {
         allowDangerouslySkipPermissions: true,
         maxTurns: config.stageBudgets.BUGFIX.maxTurns,
         mcpServers: { submissions: submissionsServer },
+        // Only project-scoped settings. Omitting this loads the *operator's*
+        // ~/.claude settings into every run, which makes a stage's prompt depend
+        // on which machine the server happens to run on and silently invalidates
+        // the shared cache prefix.
+        settingSources: ['project' as const],
         ...resumeOptions(ctx),
       },
       onMessage: streamToEventBus(ctx),
@@ -50,6 +55,7 @@ export class BugfixStageHandler implements StageHandler {
     return {
       summary: `Bug fixes and learnings submitted ${runSuffix(result, Boolean(ctx.resumeSessionId))}`,
       costUsd: result.costUsd,
+      tokens: result.tokens,
     };
   }
 }

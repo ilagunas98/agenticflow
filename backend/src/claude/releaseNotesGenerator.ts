@@ -2,6 +2,7 @@ import { config } from '../config.js';
 import type { ReleaseNotesSubmission } from '../projects/schemas.js';
 import type { UpdateCommit } from '../update/updateChecker.js';
 import { logger } from '../utils/logger.js';
+import { MAX_INLINE_DIFF_CHARS, truncateForPrompt } from './promptBudget.js';
 import { claudeClient, type ClaudeClient } from './client.js';
 import { buildReleaseNotesServer, SUBMIT_RELEASE_NOTES_MCP_NAME } from './tools/submissionTools.js';
 
@@ -22,13 +23,10 @@ import { buildReleaseNotesServer, SUBMIT_RELEASE_NOTES_MCP_NAME } from './tools/
 const RELEASE_NOTES_TOOLS = ['Read', 'Grep', 'Glob'];
 
 // Commit bodies plus a diffstat are the whole input; a big update can carry a
-// lot of both. Truncate hard rather than paying for it, exactly as
-// commitMessageGenerator.ts truncates its diff.
-const MAX_INPUT_CHARS = 24_000;
-
-function truncate(text: string, max = MAX_INPUT_CHARS): string {
-  if (text.length <= max) return text;
-  return `${text.slice(0, max)}\n\n[... truncated at ${max} characters ...]`;
+// lot of both. Truncate hard rather than paying for it, on the same shared cap
+// every other inlined artifact uses.
+function truncate(text: string, max = MAX_INLINE_DIFF_CHARS): string {
+  return truncateForPrompt(text, max);
 }
 
 export interface ReleaseNotesInput {
