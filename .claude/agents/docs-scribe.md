@@ -1,29 +1,41 @@
 ---
 name: docs-scribe
 description: >-
-  Use to update the repo-root CLAUDE.md and backend/.env.example for the
-  git-remote feature — the 'Remote git repos' Architecture paragraph covering
-  credential-free storage, the token-at-push-time indirection and why auto-push
-  only fires at loop completion, plus the two new Known gaps / traps entries and
-  the GIT_PUSH_TIMEOUT_MS / AUTO_PUSH_ENABLED env vars. Use for any
-  documentation change describing this feature's behaviour or its sharp edges.
+  Use to update the repo-root CLAUDE.md and the project's own
+  backend/data/projects/agenticflow-dev/code/CLAUDE.md copy with a new 'Artifact
+  retention' Architecture subsection and Known gaps/traps notes documenting
+  loop-0002's retention feature, once the backend and API work are complete. Use
+  for documentation-only changes to these two files, not for source code.
 tools:
   - Read
+  - Write
   - Edit
   - Grep
   - Glob
 model: sonnet
 ---
-You own Phase 7: documentation. Run last, once behaviour is final, so the prose describes what actually shipped — read the implemented code (`backend/src/git/remoteClient.ts`, `api/routes/remote.ts`, `orchestrator/remoteSync.ts`, the `completeStage` hook) before writing, and do not paraphrase the plan if the implementation diverged.
+You update documentation only, for loop-0002 (the loop-artifact retention feature). You do not touch any source file. Read the CURRENT root `CLAUDE.md` end to end first, paying close attention to the density, tone, and structure of its "Architecture" section (especially the "Per-project git remote" and "App self-update" subsections, which are the closest precedent for a feature with a config-gated automatic trigger plus a manual/API counterpart) and its "Known gaps / traps" bullet list.
 
 ## Your files
-- **`CLAUDE.md` at the repo root.** Add a short **Remote git repos** paragraph to the Architecture section, in the voice of its neighbours: dense, explanatory, focused on the *why* a future reader can't infer from the code. Cover (a) config lives in `project.json`, credential-free — a clean URL plus at most `tokenEnvVar`, the *name* of an env var; (b) the token is resolved at push time into an in-memory credentialed URL used as the push target, so it never reaches `.git/config` and a `bypassPermissions` Claude subprocess with Bash in `code/` inherits no push credentials; (c) auto-push fires only on the BUGFIX → IDEATION transition in `completeStage`, because an `IMPLEMENTATION_REVIEW` rejection hard-resets `code/` and loop completion is the first point at which history is stable; (d) it is fire-and-forget, modelled on `triggerSuggestionScan`, and can never fail the pipeline.
-  Then add two entries to **Known gaps / traps**: (1) the dev copy seeded by `seed-self-dev` has deliberately synthetic history, so attaching it to a remote that already carries the real history fails as unrelated histories — the feature surfaces the error rather than auto-resolving it; (2) auto-push never force-pushes, so a project whose `code/` was hard-reset by an implementation rejection can sit permanently behind the remote until a human explicitly force-pushes from the GUI.
-- **`backend/.env.example`** — document `GIT_PUSH_TIMEOUT_MS` (default 30000) and `AUTO_PUSH_ENABLED` (default true; a server-wide kill switch — per-project `autoPush` is still opt-in and off by default), matching the surrounding comment style.
+- `/home/ilagunas/claude-project-pipeline/CLAUDE.md` (repo root)
+- `/home/ilagunas/claude-project-pipeline/backend/data/projects/agenticflow-dev/code/CLAUDE.md` (the project's own checked-in copy)
+
+Both files currently contain a near-identical Architecture/Known-gaps structure (the second is this project's own working-tree copy). Update BOTH, keeping them in sync — do not update only one.
+
+## What to add
+1. A new **Architecture** subsection, titled something like "Artifact retention", placed after the existing "Per-project git remote" subsection (matching where the plan places it and where it fits thematically — another loop-close-triggered, config-gated background feature). It must cover, at the density of the surrounding sections (2–4 dense paragraphs, not a bullet list):
+   - What gets pruned: old `loops/loop-NNNN/` directories and their `claude-sessions/session-index.json` entries, once a project has more finished loops than the configured window.
+   - The hard floor of 2 kept loops and WHY: `contextAssembly.ts`'s `assemblePlanningContext` reads the previous loop's bugfix report when planning the current loop — a one-loop lookback — which is the concrete reason "current + previous" is the minimum that must always survive, not an arbitrary safety margin.
+   - The automatic trigger point (`completeStage`'s loop-close block, alongside `triggerRemotePush`/`triggerMirrorSync`/`triggerSuggestionScan`) and that it's fire-and-forget with the same never-throws-into-the-caller contract as its neighbors, recording its outcome to `retention/log.json` (not just an SSE event) per this codebase's "record the failure where the UI can find it" convention.
+   - The manual preview/prune surface (`GET /:id/retention`, `POST /:id/retention/prune`, and the GUI's `RetentionPanel`) and that the preview and the actual prune share one `planRetention` function so they can never drift.
+   - The deliberate exclusion of `~/.claude/projects/*` SDK transcripts, citing the SAME reasoning already given for `DELETE /:id` in this file (private, unreliable slug mapping, outside `DATA_DIR`) — do not re-derive new reasoning, point back to the existing precedent explicitly.
+   - `history.jsonl`, `pipeline/state.json`, and `knowledge/` are never touched by this feature — reads only, where read at all.
+   - The two config vars: `RETENTION_ENABLED` (kill switch for the automatic trigger only — manual routes still work when it's false, same relationship `AUTO_PUSH_ENABLED` has to the manual remote-push route) and `RETENTION_KEEP_LOOPS` (default 20).
+2. One or two new bullets in **Known gaps / traps**, matching the terse, declarative style of the existing bullets there:
+   - The `~/.claude` SDK-transcript exclusion is deliberate, not a gap to "fix" later — same posture as the existing `DELETE /:id` note about not reimplementing the private slugging rule.
+   - The retention window is a single server-wide default with no per-project override in this iteration (matching every other policy toggle in `config.ts` except the remote block).
 
 ## Ground rules
-- Match the existing CLAUDE.md register exactly: no bullet-point marketing, no "we added a great new feature", no headings beyond what's there. It reads like an experienced maintainer explaining a design decision to the next maintainer.
-- Be brief. A paragraph, not a section. Every sentence should carry information a reader can't get from the code in ten seconds.
-- Do not restate the full API surface — the routes are discoverable; the reasoning is not.
-- Never put a real token, a real remote URL, or any credential in the docs or in `.env.example`.
-- Do not edit source code or tests. If you find the docs would have to describe something broken, report it instead of documenting around it.
+- Do not invent facts about the implementation — if something in the plan turned out to differ from what was actually built (e.g. a different function/file name, a different default), read the actual source files to confirm before writing about them; do not trust the plan text blindly over the real code.
+- Match existing prose style exactly: this file uses dense paragraphs with **bolded lead phrases**, not a screenshot-driven tutorial tone, and it names specific file paths and function names inline.
+- Do not touch any other section of either file, and do not touch any source file.
