@@ -10,6 +10,8 @@ import {
   ReleaseNotesGenerator,
 } from './claude/releaseNotesGenerator.js';
 import { registerRepoMapGenerator, RepoMapGenerator } from './claude/repoMapGenerator.js';
+import { registerUsageProbe } from './claude/planUsageService.js';
+import { UsageProbe } from './claude/usageProbe.js';
 import { AgentDesignStageHandler } from './orchestrator/stages/agentDesign.js';
 import { BugfixStageHandler } from './orchestrator/stages/bugfix.js';
 import { ImplementationStageHandler } from './orchestrator/stages/implementation.js';
@@ -49,6 +51,13 @@ async function main(): Promise<void> {
   // get the deterministic mechanical repo map rather than a Claude call.
   if (config.repoMapEnabled) {
     registerRepoMapGenerator(new RepoMapGenerator());
+  }
+
+  // Same reasoning once more: unregistered everywhere else, so the usage route
+  // is a plain `{available:false}` in tests and the suite can never spawn the
+  // probe's CLI subprocess.
+  if (config.usageBannerEnabled) {
+    registerUsageProbe(new UsageProbe());
   }
 
   configureAutoAdvance({

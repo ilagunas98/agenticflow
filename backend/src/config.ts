@@ -43,6 +43,21 @@ const envSchema = z.object({
   REPO_MAP_MAX_TURNS: z.coerce.number().int().positive().default(15),
   REPO_MAP_MAX_CHARS: z.coerce.number().int().positive().default(12000),
   REPO_MAP_MAX_FILES: z.coerce.number().int().positive().default(400),
+  // The "cheap usage window" banner. Reads the Claude plan's rate-limit
+  // utilization via an experimental Agent SDK API by spawning a CLI subprocess
+  // that is never sent a prompt — zero model tokens, but one process spawn per
+  // cache miss, hence the generous TTL. The API is documented as unstable; if
+  // it is renamed the banner silently stops appearing rather than erroring.
+  USAGE_BANNER_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  // Show the nudge only when the 5-hour window is below this much used...
+  USAGE_LOW_UTILIZATION_PCT: z.coerce.number().min(0).max(100).default(50),
+  // ...and resets within this many minutes, i.e. the headroom is about to expire.
+  USAGE_RESET_WINDOW_MINUTES: z.coerce.number().int().positive().default(60),
+  USAGE_CHECK_TTL_MS: z.coerce.number().int().positive().default(300000),
+  USAGE_PROBE_TIMEOUT_MS: z.coerce.number().int().positive().default(20000),
   // Per-project git remote (GitHub etc.) push/fetch/ls-remote operations. A generous
   // but finite bound — see git/remoteClient.ts's remoteGit() for why this must never
   // be allowed to hang (GIT_TERMINAL_PROMPT=0 alone isn't enough for e.g. a stalled
@@ -128,6 +143,11 @@ export const config = {
   repoMapMaxTurns: parsed.REPO_MAP_MAX_TURNS,
   repoMapMaxChars: parsed.REPO_MAP_MAX_CHARS,
   repoMapMaxFiles: parsed.REPO_MAP_MAX_FILES,
+  usageBannerEnabled: parsed.USAGE_BANNER_ENABLED,
+  usageLowUtilizationPct: parsed.USAGE_LOW_UTILIZATION_PCT,
+  usageResetWindowMinutes: parsed.USAGE_RESET_WINDOW_MINUTES,
+  usageCheckTtlMs: parsed.USAGE_CHECK_TTL_MS,
+  usageProbeTimeoutMs: parsed.USAGE_PROBE_TIMEOUT_MS,
   gitPushTimeoutMs: parsed.GIT_PUSH_TIMEOUT_MS,
   autoPushEnabled: parsed.AUTO_PUSH_ENABLED,
   autoCommitEnabled: parsed.AUTO_COMMIT_ENABLED,
