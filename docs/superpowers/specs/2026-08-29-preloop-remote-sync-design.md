@@ -1,7 +1,7 @@
 # Pre-loop remote sync for `code/`
 
 **Date:** 2026-08-29
-**Status:** Approved, not yet implemented
+**Status:** Implemented 2026-08-30 (`git/remoteReconcile.ts`, `orchestrator/preLoopSync.ts`, `test/preLoopSync.integration.test.ts`)
 
 ## Problem
 
