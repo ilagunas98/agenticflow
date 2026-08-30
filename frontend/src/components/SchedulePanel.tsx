@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type ScheduleInfo, type ScheduleTrigger, type Stage } from '../api/client';
 
@@ -86,12 +87,13 @@ export function SchedulePanel({
 
   return (
     <div className="section">
-      {/* No "How scheduling works →" link yet, unlike RetentionPanel's
-          /help#retention: HelpPage has no #scheduling section, and a link to a
-          missing anchor silently lands on the top of the page. Add the link
-          together with the section, not before it. */}
-      <div className="section-title" style={{ marginBottom: 'var(--space-3)' }}>
-        {heading}
+      <div className="spread" style={{ marginBottom: 'var(--space-3)' }}>
+        <div className="section-title" style={{ marginBottom: 0 }}>
+          {heading}
+        </div>
+        <Link to="/help#scheduling" className="help-link muted" style={{ fontSize: '0.78rem' }}>
+          How scheduling works →
+        </Link>
       </div>
 
       {scheduleQuery.isLoading && <p className="muted">Loading…</p>}

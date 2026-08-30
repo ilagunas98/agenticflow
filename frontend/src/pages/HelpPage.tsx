@@ -12,6 +12,9 @@ const SECTIONS = [
   { id: 'server-settings', label: 'Server settings' },
   { id: 'updating', label: 'Updating this app' },
   { id: 'retention', label: 'Artifact retention' },
+  { id: 'scheduling', label: 'Scheduling a stage' },
+  { id: 'usage', label: 'Usage limits and retries' },
+  { id: 'workspace', label: 'Where stages can write' },
 ];
 
 function Code({ children }: { children: React.ReactNode }) {
@@ -19,11 +22,15 @@ function Code({ children }: { children: React.ReactNode }) {
 }
 
 /**
- * In-app documentation. It covers the two things that can't be discovered from
- * the UI they belong to: attaching a GitHub remote to a project (a repo, a
- * token, and a server restart, all outside this app), and what actually happens
- * when you press Update — which touches the server's own checkout and so
- * deserves to be explained before it's trusted.
+ * In-app documentation for the things that can't be discovered from the UI they
+ * belong to: attaching a GitHub remote (a repo, a token, and a server restart,
+ * all outside this app), what pressing Update does to the server's own
+ * checkout, and the three behaviours that act on their own between clicks —
+ * artifact retention, scheduled stage starts, and the workspace guard.
+ *
+ * Written for the operator, not the maintainer: it explains what a feature
+ * means for them and which traps to expect, and leaves the mechanism to
+ * CLAUDE.md. Env-var defaults in the tables are mirrored from config.ts.
  */
 export function HelpPage() {
   const { hash } = useLocation();
@@ -51,7 +58,8 @@ export function HelpPage() {
         <div>
           <h1>Help</h1>
           <p className="muted" style={{ marginTop: 4 }}>
-            Connecting a project to GitHub, and what to do when a push goes wrong.
+            Connecting a project to GitHub, scheduling work around your usage limits, and what the app does
+            to its own files.
           </p>
         </div>
       </div>
@@ -747,6 +755,304 @@ export function HelpPage() {
                     </td>
                     <td>
                       How many of the most recent loops to keep. Always clamped to at least 2, however this is set.
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="help-section" id="scheduling">
+            <h2>Scheduling a stage</h2>
+            <p>
+              Approving a review normally starts the next stage straight away. Scheduling lets you say{' '}
+              <em>yes, but not yet</em> — the decision is recorded now and only the <strong>start</strong> waits.
+              It&apos;s the answer to &ldquo;this plan is good, but I don&apos;t want to burn my rate limit at
+              4pm.&rdquo;
+            </p>
+
+            <h3>What gets deferred, and what doesn&apos;t</h3>
+            <p>
+              Only the moment the next stage begins. Everything your decision <em>means</em> has already happened by
+              the time the task is created:
+            </p>
+            <ul>
+              <li>the review is written down, so the gate is closed and won&apos;t ask you again;</li>
+              <li>edits you made to a plan are saved over the original;</li>
+              <li>
+                approving an agent team <strong>promotes and commits it</strong> into the project&apos;s repo;
+              </li>
+              <li>
+                rejecting an implementation <strong>rewinds the code</strong> back to where the stage started.
+              </li>
+            </ul>
+            <p className="callout-info">
+              So scheduling is never a way to &ldquo;undo later&rdquo;. If you are not sure about a decision,
+              don&apos;t make it yet — scheduling commits to the decision and delays only the spending.
+            </p>
+
+            <h3>The three triggers</h3>
+            <ul>
+              <li>
+                <strong>At the next 5-hour reset</strong> — when the short rate-limit window rolls over. The usual
+                choice when you&apos;ve been working hard and want the next stage to start with a full budget.
+              </li>
+              <li>
+                <strong>At the next weekly reset</strong> — the longer window. On smaller plans this is often the one
+                actually holding you back.
+              </li>
+              <li>
+                <strong>At a specific time</strong> — an exact moment you pick. Must be in the future.
+              </li>
+            </ul>
+
+            <h3>Why a scheduled task always fires</h3>
+            <p>
+              The two reset triggers lean on a usage reading that comes from an experimental API, and that reading can
+              go away without warning. So every reset-triggered task also gets a <strong>deadline</strong> when it is
+              created — the window&apos;s normal length plus a small buffer. If the usage reading is unavailable when
+              the deadline passes, the task runs anyway.
+            </p>
+            <p>
+              It may run somewhat later than the true reset, but it will never sit there forever waiting for a signal
+              that isn&apos;t coming. The panel shows that deadline as{' '}
+              <em>&ldquo;fires no later than …&rdquo;</em>, alongside the live usage reading when there is one. The
+              deadline is the promise; the usage reading is only a hint.
+            </p>
+
+            <h3>One task per project</h3>
+            <p>
+              A project holds at most one scheduled task. Scheduling again <strong>replaces</strong> the previous one
+              without asking — there is no queue of pending work, and no way to stack two stages up. If a task fires
+              and you have since started that stage by hand, or made a newer decision that supersedes it, the task is
+              quietly discarded rather than starting something twice.
+            </p>
+
+            <h3>Seeing and cancelling</h3>
+            <p>
+              The <strong>Scheduled</strong> page lists every project&apos;s pending task, and each project&apos;s
+              dashboard shows its own. Cancelling doesn&apos;t undo the decision behind it — it only means the stage
+              stops waiting for a clock and waits for you instead, ready to start whenever you press Start.
+            </p>
+            <p className="callout-info">
+              These pages show the current state, not a history. Only the most recent run is kept per project, so
+              &ldquo;Last run&rdquo; is the last one attempted, not a log of everything that ever fired.
+            </p>
+
+            <div className="help-table-wrap">
+              <table className="help-table">
+                <thead>
+                  <tr>
+                    <th>Setting</th>
+                    <th>Default</th>
+                    <th>What it does</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <span className="mono">SCHEDULER_ENABLED</span>
+                    </td>
+                    <td>
+                      <span className="mono">true</span>
+                    </td>
+                    <td>
+                      Kill switch for the background timer only. Tasks can still be created and cancelled, but with
+                      this off <strong>nothing ever fires</strong> — the schedule pages say so at the top.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <span className="mono">SCHEDULER_POLL_INTERVAL_MS</span>
+                    </td>
+                    <td>
+                      <span className="mono">60000</span>
+                    </td>
+                    <td>
+                      How often due tasks are checked. A task can start up to this long after its trigger — a minute
+                      by default.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <span className="mono">SCHEDULER_FALLBACK_BUFFER_MS</span>
+                    </td>
+                    <td>
+                      <span className="mono">900000</span>
+                    </td>
+                    <td>
+                      Grace period added to the deadline described above, so a task doesn&apos;t fire early on a usage
+                      reading that is slightly off. 15 minutes by default.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <span className="mono">AUTO_ADVANCE</span>
+                    </td>
+                    <td>
+                      <span className="mono">true</span>
+                    </td>
+                    <td>
+                      Whether an un-scheduled decision starts the next stage immediately. Scheduling works either way
+                      — a scheduled task starts its stage even with this off.
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="help-section" id="usage">
+            <h2>Usage limits and retries</h2>
+            <p>
+              Your Claude plan refills on two clocks — a 5-hour window and a weekly one — and this app can see how
+              much of each you&apos;ve used. It uses that in three places, none of which will ever stop you doing
+              something you insist on.
+            </p>
+
+            <h3>The warning before you start work</h3>
+            <p>
+              Starting a loop, starting a stage, or approving a review while usage is already high gets you a warning
+              instead of an immediate start. A stage that runs into the limit half-way through is the worst outcome:
+              the money is spent and there&apos;s no finished artifact to show for it. The warning offers three ways
+              out:
+            </p>
+            <ul>
+              <li>
+                <strong>Proceed anyway</strong> — you have to tick the acknowledgement box first, so it can&apos;t
+                happen on one stray click.
+              </li>
+              <li>
+                <strong>Schedule for next reset</strong> — takes the decision now, starts the work later. See{' '}
+                <a href="#scheduling">Scheduling a stage</a>.
+              </li>
+              <li>
+                <strong>Cancel</strong> — leaves everything exactly as it was.
+              </li>
+            </ul>
+
+            <h3>The suggestion after a run fails</h3>
+            <p>
+              If a stage fails while usage is high, the project dashboard offers a <strong>retry suggestion</strong> —
+              a pre-filled proposal to re-run that stage after the window resets. It is only ever a suggestion:
+              nothing is scheduled until you accept it, and accepting requires an explicit acknowledgement. Dismissing
+              it leaves the stage failed and waiting for you.
+            </p>
+            <p>
+              This matters because a rate-limited run doesn&apos;t always look like a failure. The underlying tool can
+              fold a limit into an ordinary reply, so a stage can finish &ldquo;successfully&rdquo; without ever
+              producing its artifact. The app treats a stage as done only when it files that artifact, which is what
+              turns a silent non-result into a visible failure you can retry.
+            </p>
+
+            <h3>The usage meters</h3>
+            <p>
+              The bar at the top of the app shows both windows whenever the reading is available, and nothing at all
+              when it isn&apos;t. Since there are no spending caps anywhere in the pipeline, those meters are the
+              standing answer to &ldquo;is now a good time?&rdquo;
+            </p>
+
+            <p className="callout-info">
+              The usage reading comes from an experimental interface that may change or disappear. When that happens
+              the meters and warnings quietly stop appearing — but scheduled work still runs, because a scheduled task
+              never depends on that reading to fire.
+            </p>
+
+            <div className="help-table-wrap">
+              <table className="help-table">
+                <thead>
+                  <tr>
+                    <th>Setting</th>
+                    <th>Default</th>
+                    <th>What it does</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <span className="mono">USAGE_HIGH_UTILIZATION_PCT</span>
+                    </td>
+                    <td>
+                      <span className="mono">90</span>
+                    </td>
+                    <td>Usage at or above this share of either window triggers the warning described above.</td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <span className="mono">USAGE_BANNER_ENABLED</span>
+                    </td>
+                    <td>
+                      <span className="mono">true</span>
+                    </td>
+                    <td>
+                      Turns off the meters — and, because the warnings read the same signal, the high-usage warnings
+                      with them.
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="help-section" id="workspace">
+            <h2>Where stages can write</h2>
+            <p>
+              Implementation and Bug Fix run with full permission to edit files and run commands, unattended. What
+              keeps that safe is not asking permission per action — it&apos;s that they can only write inside the one
+              directory that belongs to the project they&apos;re working on.
+            </p>
+
+            <h3>Why this needed enforcing</h3>
+            <p>
+              A project&apos;s working copy sits <em>inside</em> this app&apos;s own installation directory. That
+              makes the app&apos;s own files only a short path away, and notes written for the agents are full of
+              full-length paths pointing at them. Twice, an agent followed one of those paths and wrote perfectly good
+              work into the wrong copy.
+            </p>
+            <p>
+              Nothing failed visibly when that happened. The work was simply somewhere nobody was looking, and its
+              presence there quietly blocked this app from updating itself — for about a day, before anyone noticed.
+              So the boundary is now enforced rather than assumed: a file edit that lands outside the project&apos;s
+              own directory is refused, and the agent is told where it may write instead.
+            </p>
+
+            <h3>The gap that&apos;s left on purpose</h3>
+            <p>
+              Only direct file edits are checked. A stage can also run shell commands, and those aren&apos;t
+              inspected — reliably understanding what an arbitrary command is about to write is not something a check
+              like this can honestly promise, and one that pretends to would be worse than a known gap.
+            </p>
+            <p>
+              So there&apos;s a second, simpler safeguard: after every stage, the app looks at its own installation
+              directory and reports anything that changed while the stage was running. It compares against how things
+              looked when the stage started, so your own work-in-progress is never mistaken for an agent&apos;s.
+            </p>
+            <p>
+              If it finds something you&apos;ll see a <strong>stray write detected</strong> notice naming the files.
+              It only reports — it never edits or reverts anything, because by far the most likely explanation is that
+              the files are <em>yours</em>.
+            </p>
+
+            <div className="help-table-wrap">
+              <table className="help-table">
+                <thead>
+                  <tr>
+                    <th>Setting</th>
+                    <th>Default</th>
+                    <th>What it does</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <span className="mono">WORKSPACE_GUARD_ENABLED</span>
+                    </td>
+                    <td>
+                      <span className="mono">true</span>
+                    </td>
+                    <td>
+                      Turns off both the write restriction and the after-the-fact report. Leave it on unless you have
+                      a specific reason not to.
                     </td>
                   </tr>
                 </tbody>
