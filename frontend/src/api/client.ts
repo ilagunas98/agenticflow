@@ -734,11 +734,24 @@ export const api = {
       body: JSON.stringify(keepLoops ? { keepLoops } : {}),
     }),
 
-  // Task Scheduler reads + the consent-gated retry-suggestion actions.
-  // Deferring a *review decision* goes through `ReviewInput.schedule` on
-  // `review()` above, not through here; a standalone createSchedule/
-  // cancelSchedule panel is still unwired.
+  // Task Scheduler reads, cancel, and the consent-gated retry-suggestion
+  // actions. *Creating* a task still goes through `ReviewInput.schedule` on
+  // `review()` above (or `POST /:id/loops`); there is no standalone create
+  // affordance in the GUI, only this cancel.
   getSchedule: (id: string) => request<ScheduleInfo>(`/api/projects/${id}/schedule`),
+  /**
+   * `DELETE /:id/schedule` — 404s when there is no pending task.
+   *
+   * Sends an empty JSON object rather than no body at all: `request()` always
+   * sets `Content-Type: application/json`, and Fastify rejects a declared JSON
+   * body that is empty with a 400 before the route ever runs. Same reason
+   * `deleteProject` and `pruneRetention` above always send one.
+   */
+  cancelSchedule: (id: string) =>
+    request<ScheduledTask>(`/api/projects/${id}/schedule`, {
+      method: 'DELETE',
+      body: JSON.stringify({}),
+    }),
   acceptRetrySuggestion: (id: string) =>
     request<ScheduledTask>(`/api/projects/${id}/schedule/retry-suggestion/accept`, {
       method: 'POST',

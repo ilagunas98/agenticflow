@@ -9,6 +9,7 @@ import { IdeationPage } from './pages/IdeationPage';
 import { SubmitFeaturePage } from './pages/SubmitFeaturePage';
 import { HelpPage } from './pages/HelpPage';
 import { UpdatePage } from './pages/UpdatePage';
+import { SchedulePage } from './pages/SchedulePage';
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, staleTime: 2000 } },
@@ -41,6 +42,7 @@ function App() {
             <Route path="/submit" element={<SubmitFeaturePage />} />
             <Route path="/help" element={<HelpPage />} />
             <Route path="/update" element={<UpdatePage />} />
+            <Route path="/schedule" element={<SchedulePage />} />
             <Route path="/projects/:id" element={<ProjectDetailPage />} />
             <Route path="/projects/:id/review" element={<ReviewPage />} />
             <Route path="/projects/:id/ideation" element={<IdeationPage />} />
