@@ -246,6 +246,17 @@ function ConfiguredRemote({ projectId, info }: { projectId: string; info: Extrac
       {status.fetchError && <p className="callout-error">Couldn&apos;t reach remote: {status.fetchError}</p>}
       {remote.lastPush && <LastPush lastPush={remote.lastPush} />}
 
+      {/* Ahead/behind above is a snapshot; the counts that decide anything are
+          the ones taken at loop start, where a divergence blocks the loop
+          instead of surfacing as a failed push four stages later. */}
+      {status.hasUpstreamRef && (status.ahead ?? 0) > 0 && (status.behind ?? 0) > 0 && (
+        <p className="callout-error" style={{ margin: 0 }}>
+          This project&apos;s <span className="mono">code/</span> and the remote have both moved on. Loops will not
+          start until the two are reconciled by hand &mdash;{' '}
+          <Link to="/help#loop-start-sync">what this means and how to clear it</Link>.
+        </p>
+      )}
+
       {/* A push publishes committed history only, so loose work needs a commit
           to travel. Pushing now makes that commit — say so before the click,
           since it's a write to the project's repo and shouldn't be a surprise. */}

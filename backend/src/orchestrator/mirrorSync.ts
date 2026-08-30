@@ -3,7 +3,8 @@ import path from 'node:path';
 import { config } from '../config.js';
 import { eventBus } from '../events/bus.js';
 import { gitClient, isClean } from '../git/gitClient.js';
-import { type RemoteTarget, runRemoteGit, scrubSecrets } from '../git/remoteClient.js';
+import { type RemoteTarget, scrubSecrets } from '../git/remoteClient.js';
+import { reconcileWithRemote } from '../git/remoteReconcile.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -82,53 +83,34 @@ export async function syncMirror(opts: MirrorSyncOptions): Promise<MirrorSyncRes
     return { pulled: false, pushed: false, skipped: 'dirty' };
   }
 
-  const trackingRef = `refs/remotes/${remoteName}/${branch}`;
-  // Goes through remoteClient so the credentialed URL is built in memory there
-  // (never rebuilt here, never written to .git/config) and the call is
-  // wall-clock bounded and non-interactive like every other remote call.
+  // The fetch/compare/fast-forward/push mechanics live in git/remoteReconcile.ts,
+  // shared with orchestrator/preLoopSync.ts, so the most delicate git reasoning
+  // in the codebase exists once. Everything policy-shaped — the dirty skip
+  // above, what divergence means, what gets logged and returned — stays here.
+  // The primitive goes through remoteClient, so the credentialed URL is built
+  // in memory there (never rebuilt here, never written to .git/config) and the
+  // call is wall-clock bounded and non-interactive like every other remote call.
   const target: RemoteTarget = { url, remoteName, branch, tokenEnvVar: opts.tokenEnvVar };
-  await runRemoteGit(repoPath, target, (resolved) => [
-    'fetch',
-    resolved,
-    `+refs/heads/${branch}:${trackingRef}`,
-  ]);
+  const outcome = await reconcileWithRemote(repoPath, target);
 
-  const localHead = (await git.revparse(['HEAD'])).trim();
-  let remoteHead: string;
-  try {
-    remoteHead = (await git.revparse([trackingRef])).trim();
-  } catch {
-    // The branch doesn't exist on the remote yet — publishing is the whole
-    // point, so treat it as "we are ahead".
-    remoteHead = '';
+  switch (outcome.state) {
+    // Rule 1: both sides moved. Anything we could do automatically here —
+    // merge, rebase, reset — rewrites someone's history without being asked.
+    case 'diverged':
+      logger.warn(
+        { repoPath, branch, aheadCount: outcome.ahead, behindCount: outcome.behind },
+        'mirror sync skipped: diverged',
+      );
+      return { pulled: false, pushed: false, head: outcome.head, skipped: 'diverged' };
+    case 'pulled':
+      logger.info({ repoPath, branch, head: outcome.head, commits: outcome.commits }, 'mirror sync: fast-forwarded');
+      return { pulled: true, pushed: false, head: outcome.head };
+    case 'pushed':
+      logger.info({ repoPath, branch, head: outcome.head, commits: outcome.commits }, 'mirror sync: pushed');
+      return { pulled: false, pushed: true, head: outcome.head };
+    default:
+      return { pulled: false, pushed: false, head: outcome.head };
   }
-
-  if (remoteHead && remoteHead === localHead) {
-    return { pulled: false, pushed: false, head: localHead };
-  }
-
-  const behind = remoteHead ? await git.raw(['rev-list', '--count', `${localHead}..${remoteHead}`]) : '0';
-  const ahead = remoteHead ? await git.raw(['rev-list', '--count', `${remoteHead}..${localHead}`]) : '1';
-  const behindCount = Number(behind.trim()) || 0;
-  const aheadCount = Number(ahead.trim()) || 0;
-
-  // Rule 1: both sides moved. Anything we could do automatically here — merge,
-  // rebase, reset — rewrites someone's history without being asked.
-  if (behindCount > 0 && aheadCount > 0) {
-    logger.warn({ repoPath, branch, aheadCount, behindCount }, 'mirror sync skipped: diverged');
-    return { pulled: false, pushed: false, head: localHead, skipped: 'diverged' };
-  }
-
-  if (behindCount > 0) {
-    await git.raw(['merge', '--ff-only', trackingRef]);
-    const head = (await git.revparse(['HEAD'])).trim();
-    logger.info({ repoPath, branch, head, commits: behindCount }, 'mirror sync: fast-forwarded');
-    return { pulled: true, pushed: false, head };
-  }
-
-  await runRemoteGit(repoPath, target, (resolved) => ['push', resolved, `HEAD:refs/heads/${branch}`]);
-  logger.info({ repoPath, branch, head: localHead, commits: aheadCount }, 'mirror sync: pushed');
-  return { pulled: false, pushed: true, head: localHead };
 }
 
 /**

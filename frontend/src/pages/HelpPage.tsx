@@ -7,6 +7,7 @@ const SECTIONS = [
   { id: 'tokens', label: 'Where the token lives' },
   { id: 'publishing', label: 'Publishing your code' },
   { id: 'troubleshooting', label: 'When it fails' },
+  { id: 'loop-start-sync', label: "When a loop won't start" },
   { id: 'ssh', label: 'Using SSH instead' },
   { id: 'server-settings', label: 'Server settings' },
   { id: 'updating', label: 'Updating this app' },
@@ -405,6 +406,79 @@ export function HelpPage() {
                 </tbody>
               </table>
             </div>
+          </section>
+
+          <section className="help-section" id="loop-start-sync">
+            <h2>When a loop won&apos;t start</h2>
+            <p>
+              Starting a loop first brings the project&apos;s code level with the repo it publishes to. That check
+              exists because publishing used to be one-way: the pipeline pushed at the end of every loop but never
+              pulled, so the moment you committed to the repo from anywhere else, the project was permanently behind
+              and its next push was guaranteed to be rejected &mdash; and you only found out <em>after</em> a whole
+              loop had been planned, designed, implemented and paid for.
+            </p>
+            <p>Now that happens at the start, before anything is spent. Most of the time you will never see it:</p>
+            <div className="help-table-wrap">
+              <table className="help-table">
+                <thead>
+                  <tr>
+                    <th>State</th>
+                    <th>What happens</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>No repo connected</td>
+                    <td>Nothing to check. The loop starts as before.</td>
+                  </tr>
+                  <tr>
+                    <td>Already level</td>
+                    <td>The loop starts.</td>
+                  </tr>
+                  <tr>
+                    <td>Behind</td>
+                    <td>The project fast-forwards onto the newer commits, then the loop starts.</td>
+                  </tr>
+                  <tr>
+                    <td>Ahead</td>
+                    <td>
+                      The unpublished commits are pushed, then the loop starts. This also quietly repairs a previous
+                      loop whose close-of-loop push failed or timed out.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Behind, with uncommitted changes</td>
+                    <td>
+                      <strong>Blocked.</strong> Fast-forwarding would have to write over work in progress. Commit it
+                      or discard it, then start the loop again.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Diverged &mdash; both sides have new commits</td>
+                    <td>
+                      <strong>Blocked.</strong> Merging, rebasing or resetting here would rewrite somebody&apos;s
+                      history without being asked, so this app never does it automatically. Reconcile the two by hand
+                      in a terminal, or disconnect the repo.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Unreachable, unauthorised, or timed out</td>
+                    <td>
+                      <strong>Blocked</strong>, for the same reason: a loop that starts here is one whose output
+                      can&apos;t be published. See <a href="#troubleshooting">When a push fails</a> &mdash; the causes
+                      are identical.
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p className="muted">
+              There is no setting to switch this off, deliberately &mdash; a check you can waive is one that gets
+              waived at exactly the wrong moment. If you want a project to run with no repo attached, disconnect it
+              on the Git remote panel. And note the check runs at loop <em>start</em>: committing to the repo from
+              elsewhere while a loop is mid-flight can still diverge it, because nothing can move the project&apos;s
+              code while a stage owns it.
+            </p>
           </section>
 
           <section className="help-section" id="ssh">

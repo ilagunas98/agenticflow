@@ -16,7 +16,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
   if (!res.ok) {
-    throw new Error(`${init?.method ?? 'GET'} ${path} failed: ${res.status} ${await res.text()}`);
+    // Prefer the server's own sentence over a status-code blob. Several
+    // refusals here are ones the operator has to act on rather than retry —
+    // a pre-loop sync block (`code/` diverged from its remote) explains the
+    // remedy in its message, and rendering the raw body would bury it.
+    const text = await res.text();
+    let message: string | undefined;
+    try {
+      const body = JSON.parse(text) as { error?: string; message?: string };
+      message = body.message ?? body.error;
+    } catch {
+      // Not JSON — fall through to the raw text below.
+    }
+    throw new Error(message ?? `${init?.method ?? 'GET'} ${path} failed: ${res.status} ${text}`);
   }
   const contentType = res.headers.get('content-type') ?? '';
   if (contentType.includes('application/json')) return res.json() as Promise<T>;

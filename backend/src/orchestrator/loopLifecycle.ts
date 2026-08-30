@@ -11,17 +11,15 @@ import type { IdeationEntry, PipelineState } from '../projects/schemas.js';
 import { loopDirName } from '../utils/ids.js';
 import { logger } from '../utils/logger.js';
 import { writeFrontmatterDoc } from '../utils/markdown.js';
+import { LoopLifecycleError } from './errors.js';
 import { appendHistory, loadState, readHistory, saveState } from './pipelineStore.js';
+import { ensureCodeLevelWithRemote } from './preLoopSync.js';
 
-export class LoopLifecycleError extends Error {
-  constructor(
-    message: string,
-    public readonly statusCode: number = 409,
-  ) {
-    super(message);
-    this.name = 'LoopLifecycleError';
-  }
-}
+// Defined in errors.js, not here, so preLoopSync.ts can subclass it without
+// importing this module back (see errors.ts). Re-exported so every existing
+// import site — api/routes/pipeline.ts among them — keeps working, and keeps
+// getting the same class identity its `instanceof` checks rely on.
+export { LoopLifecycleError } from './errors.js';
 
 /**
  * Start a loop either by promoting an existing ideation entry (the normal path,
@@ -66,6 +64,14 @@ export async function startLoop(projectId: string, input: StartLoopInput): Promi
 
   const gate = await canStartLoop(projectId);
   if (!gate.ok) throw new LoopLifecycleError(gate.reason);
+
+  // Reconcile code/ with its remote before anything is mutated. The placement
+  // is load-bearing: this route both promotes an existing ideation entry and
+  // creates one inline from a title + body, so a block after this point would
+  // strand a half-created idea. Here, throwing is a clean no-op — the entry
+  // stays `pending`, state.json is untouched, no loop directory exists and no
+  // history is appended.
+  await ensureCodeLevelWithRemote(projectId);
 
   let entry: IdeationEntry;
   if ('ideationEntryId' in input) {
