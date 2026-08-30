@@ -34,6 +34,10 @@ export type PipelineEventType =
   // maybeSuggestScheduledRetry) — a consent-gated suggestion, never an
   // auto-created ScheduledTask. Payload: `{ suggestion: RetryScheduleSuggestion }`.
   | 'retry_suggested'
+  // Workspace guard (orchestrator/strayWriteGuard.ts). A stage left uncommitted
+  // changes in the checkout the server runs from, which blocks syncMirror and
+  // hides the pending app update. Payload: `StrayWriteReport`.
+  | 'stray_write_detected'
   // Terminal for this projectId. Published immediately BEFORE the directory is
   // removed, while subscribers are still attached, so open tabs can close their
   // own EventSource; the bus then drops every listener for the id.

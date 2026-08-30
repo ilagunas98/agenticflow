@@ -92,6 +92,28 @@ export async function isCleanReadOnly(cwd: string): Promise<boolean> {
   return raw.trim().length === 0;
 }
 
+/**
+ * `workingTreeFiles` for background readers, using `--no-optional-locks` for
+ * the same reason `isCleanReadOnly` does: a speculative check must never take
+ * `index.lock` on a repo a foreground write may be holding.
+ *
+ * Porcelain v1 is parsed directly rather than going through simple-git's
+ * `status()`, which does not expose the no-optional-locks flag.
+ */
+export async function workingTreeFilesReadOnly(cwd: string): Promise<string[]> {
+  const raw = await gitClient(cwd).raw(['--no-optional-locks', 'status', '--porcelain']);
+  const paths = raw
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter((line) => line.length > 3)
+    // Columns 0-1 are the status codes and column 2 is a space; a rename
+    // arrives as "old -> new", where the destination is the path that exists.
+    .map((line) => line.slice(3))
+    .map((entry) => (entry.includes(' -> ') ? (entry.split(' -> ')[1] ?? entry) : entry))
+    .map((entry) => entry.replace(/^"(.*)"$/, '$1'));
+  return [...new Set(paths)].sort();
+}
+
 export async function isClean(cwd: string): Promise<boolean> {
   const status = await gitClient(cwd).status();
   return status.isClean();

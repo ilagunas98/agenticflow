@@ -1,4 +1,6 @@
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { buildWriteConfinementHooks } from '../../claude/hooks/writeConfinement.js';
+import { config } from '../../config.js';
 import { cacheHitRate, ZERO_TOKEN_USAGE, type TokenUsage } from '../../claude/tokenUsage.js';
 import { eventBus } from '../../events/bus.js';
 import type { StageRunContext } from '../orchestrator.js';
@@ -84,4 +86,28 @@ export function detectRateLimitHint(messages: SDKMessage[]): string | undefined 
     }
   }
   return undefined;
+}
+
+/**
+ * Confines a stage's file writes to its own `code/` tree.
+ *
+ * Only the two stages that can write (Implementation, Bug Fix) need it —
+ * Planning and Agent Design already run read-only via `disallowedTools`. `cwd`
+ * alone is not a boundary: it is where relative paths start, not where absolute
+ * ones stop, which is how two consecutive loops came to write their work into
+ * the parent checkout instead of `code/`.
+ */
+export function writeConfinementOptions(ctx: StageRunContext, workspaceRoot: string): Pick<Options, 'hooks'> {
+  if (!config.workspaceGuardEnabled) return {};
+  return {
+    hooks: buildWriteConfinementHooks(workspaceRoot, (toolName, offendingPath) => {
+      eventBus.publish({
+        type: 'tool_use',
+        projectId: ctx.projectId,
+        loopId: ctx.loopId,
+        stage: ctx.stage,
+        data: { name: `${toolName} (blocked: outside workspace)`, input: { path: offendingPath } },
+      });
+    }),
+  };
 }

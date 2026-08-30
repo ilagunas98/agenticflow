@@ -205,6 +205,17 @@ export function sessionIndexPath(projectId: string): string {
 }
 
 /**
+/**
+ * Stray-write bookkeeping (orchestrator/strayWriteGuard.ts). Overwritten on
+ * every check, like `retention/log.json`, so it always describes the most
+ * recent stage rather than accumulating: the condition it reports is a live
+ * property of another checkout, and a stale entry would be misleading.
+ */
+export function strayWriteLogPath(projectId: string): string {
+  return path.join(projectDir(projectId), 'workspace', 'stray-writes.json');
+}
+
+/**
  * Retention bookkeeping (orchestrator/retention.ts) — a sibling of `pipeline/`
  * rather than nested inside it, since `pipelineStore.ts` treats `pipeline/` as
  * exclusively state-machine bookkeeping (history.jsonl/state.json).

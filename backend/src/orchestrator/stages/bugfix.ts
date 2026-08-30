@@ -10,7 +10,14 @@ import * as paths from '../../projects/paths.js';
 import { getProject } from '../../projects/projectStore.js';
 import { logger } from '../../utils/logger.js';
 import type { StageHandler, StageRunContext, StageRunResult } from '../orchestrator.js';
-import { detectRateLimitHint, publishCost, resumeOptions, runSuffix, streamToEventBus } from './stageSupport.js';
+import {
+  detectRateLimitHint,
+  publishCost,
+  resumeOptions,
+  runSuffix,
+  streamToEventBus,
+  writeConfinementOptions,
+} from './stageSupport.js';
 
 const BUGFIX_TOOLS = ['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob'];
 
@@ -42,6 +49,7 @@ export class BugfixStageHandler implements StageHandler {
         // on which machine the server happens to run on and silently invalidates
         // the shared cache prefix.
         settingSources: ['project' as const],
+        ...writeConfinementOptions(ctx, cwd),
         ...resumeOptions(ctx),
       },
       onMessage: streamToEventBus(ctx),

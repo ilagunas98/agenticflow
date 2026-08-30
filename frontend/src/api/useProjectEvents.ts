@@ -19,6 +19,10 @@ export type PipelineEventType =
   // union in step with events/bus.ts.
   | 'app_update'
   | 'retention_pruned'
+  // A stage wrote outside its own code/ tree and left the checkout the server
+  // runs from dirty — which blocks syncMirror and hides the pending app update.
+  // Payload: `{ at, loopId, stage, repoPath, paths }`.
+  | 'stray_write_detected'
   // Task Scheduler (orchestrator/scheduler.ts). Payload shapes mirror
   // events/bus.ts's PipelineEventType exactly — keep the two in sync.
   | 'schedule_created'
