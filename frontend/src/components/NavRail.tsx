@@ -9,6 +9,7 @@ import {
   IconOverview,
   IconReview,
   IconSpark,
+  IconSchedule,
   IconUpdate,
 } from './icons';
 
@@ -77,6 +78,7 @@ export function NavRail() {
   const global: RailItem[] = [
     { to: '/', label: 'Overview', icon: <IconOverview />, end: true },
     { to: '/submit', label: 'New feature', icon: <IconSpark /> },
+    { to: '/schedule', label: 'Scheduled', icon: <IconSchedule /> },
     { to: '/update', label: 'Update', icon: <IconUpdate />, flag: updateWaiting ? 'update' : undefined },
     { to: '/help', label: 'Help', icon: <IconHelp /> },
   ];

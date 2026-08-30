@@ -23,6 +23,7 @@ import { StatusBadge } from '../components/StatusBadge';
 import { LiveOutputStream } from '../components/LiveOutputStream';
 import { RemotePanel } from '../components/RemotePanel';
 import { RetentionPanel } from '../components/RetentionPanel';
+import { SchedulePanel } from '../components/SchedulePanel';
 import { RetrySuggestionPanel } from '../components/RetrySuggestionPanel';
 import { UsageWarningBanner } from '../components/UsageWarningBanner';
 
@@ -363,6 +364,7 @@ export function ProjectDetailPage() {
 
       <RemotePanel projectId={projectId} />
 
+      <SchedulePanel projectId={projectId} />
       <RetentionPanel projectId={projectId} />
 
       <div className="section">
