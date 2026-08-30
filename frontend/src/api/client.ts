@@ -516,6 +516,15 @@ export interface ReviewInput {
   editedContent?: string;
   notes?: string;
   rewindTo?: Stage;
+  /**
+   * Defer the next stage's *start* instead of auto-advancing into it now.
+   * Every synchronous consequence of the decision (review.json, the edited
+   * artifact, agent-team promotion, an IMPLEMENTATION_REVIEW revert) still
+   * happens immediately — see orchestrator.ts's `ApplyReviewInput.schedule`.
+   * Note `applyReview` branches on this *before* consulting auto-advance, so a
+   * schedule arms the stage even with AUTO_ADVANCE off.
+   */
+  schedule?: ScheduleTrigger;
   /** Resubmit past a 409 `high_usage_warning` from this same call. */
   acknowledgeRisks?: boolean;
 }
@@ -549,10 +558,11 @@ export interface HighUsageBreach {
 
 // --- Task Scheduler (backend/src/orchestrator/scheduler.ts) — mirrors
 // projects/schemas.ts's scheduleTriggerSchema / scheduledTaskSchema /
-// retryScheduleSuggestionSchema / scheduleRunLogSchema. Only the read
-// (`getSchedule`) and the consent-gated retry-suggestion accept/dismiss calls
-// are wired up on the frontend so far — a general manual createSchedule/
-// cancelSchedule UI is explicitly out of scope for this loop (see CLAUDE.md's
+// retryScheduleSuggestionSchema / scheduleRunLogSchema. The read
+// (`getSchedule`), the consent-gated retry-suggestion accept/dismiss calls,
+// and `ReviewInput.schedule` (ReviewPage's "when to start the next stage"
+// picker) are wired up. A standalone createSchedule/cancelSchedule panel,
+// independent of a review decision, is still unwired (see CLAUDE.md's
 // "Known gaps" note).
 export type ScheduleTrigger =
   | { type: 'at'; runAt: string }
@@ -724,8 +734,10 @@ export const api = {
       body: JSON.stringify(keepLoops ? { keepLoops } : {}),
     }),
 
-  // Task Scheduler reads + the consent-gated retry-suggestion actions. No
-  // manual createSchedule/cancelSchedule here — out of scope for this loop.
+  // Task Scheduler reads + the consent-gated retry-suggestion actions.
+  // Deferring a *review decision* goes through `ReviewInput.schedule` on
+  // `review()` above, not through here; a standalone createSchedule/
+  // cancelSchedule panel is still unwired.
   getSchedule: (id: string) => request<ScheduleInfo>(`/api/projects/${id}/schedule`),
   acceptRetrySuggestion: (id: string) =>
     request<ScheduledTask>(`/api/projects/${id}/schedule/retry-suggestion/accept`, {
