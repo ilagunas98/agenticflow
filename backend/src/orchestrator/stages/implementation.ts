@@ -12,7 +12,14 @@ import * as paths from '../../projects/paths.js';
 import { getProject } from '../../projects/projectStore.js';
 import { logger } from '../../utils/logger.js';
 import type { StageHandler, StageRunContext, StageRunResult } from '../orchestrator.js';
-import { detectRateLimitHint, publishCost, resumeOptions, runSuffix, streamToEventBus } from './stageSupport.js';
+import {
+  detectRateLimitHint,
+  publishCost,
+  resumeOptions,
+  runSuffix,
+  streamToEventBus,
+  writeConfinementOptions,
+} from './stageSupport.js';
 
 const IMPLEMENTATION_TOOLS = ['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob', 'Agent'];
 
@@ -84,6 +91,7 @@ export class ImplementationStageHandler implements StageHandler {
         // Relies on the Agent SDK's normal filesystem-based subagent discovery of
         // code/.claude/agents/*.md (populated by promotion) — deliberately NOT passing
         // a programmatic `agents` option here.
+        ...writeConfinementOptions(ctx, cwd),
         ...resumeOptions(ctx),
       },
       onMessage: streamToEventBus(ctx),

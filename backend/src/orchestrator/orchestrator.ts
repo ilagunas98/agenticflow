@@ -35,6 +35,7 @@ import {
 import { triggerMirrorSync } from './mirrorSync.js';
 import { triggerRemotePush } from './remoteSync.js';
 import { triggerRetentionPrune } from './retention.js';
+import { checkStrayWrites, noteStageBaseline } from './strayWriteGuard.js';
 import {
   createScheduledTask,
   maybeSuggestScheduledRetry,
@@ -354,6 +355,10 @@ export async function startStage(
   const stage = state.currentStage;
   const loopId = state.currentLoopId;
   const release = await acquireRunSlot(opts.maxConcurrent);
+  // What was already dirty in the checkout the server runs from, so the
+  // post-stage check can tell this stage's stray writes from the operator's own
+  // in-progress work and only ever report the former.
+  await noteStageBaseline(projectId);
   void (async () => {
     try {
       const result = await handler.run({ projectId, loopId, stage, rejectionNotes, resumeSessionId });
@@ -470,6 +475,11 @@ export async function completeStage(projectId: string, summary: string): Promise
     actor: 'claude',
     note: summary,
   });
+
+  // Awaited, and ahead of every trigger below: `triggerMirrorSync` reads this
+  // same tree and silently skips it when dirty, so the report has to exist
+  // before that decision rather than race it.
+  await checkStrayWrites(projectId, state.currentLoopId, completedStage);
 
   if (loopComplete) {
     const loopSummary = await finalizeLoop(projectId, state.currentLoopId);

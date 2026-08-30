@@ -76,6 +76,15 @@ const envSchema = z.object({
   // Turn cap for the read-only commit-message call. Small: it reads a diff and
   // calls one tool, and a failure just falls back to the mechanical summary.
   COMMIT_MESSAGE_MAX_TURNS: z.coerce.number().int().positive().default(8),
+  // --- Workspace guard (claude/hooks/writeConfinement.ts +
+  // orchestrator/strayWriteGuard.ts). Confines a stage's file writes to its own
+  // code/ tree and reports anything that dirties the checkout the server runs
+  // from. Scoped by MIRROR_REPO_PATH: unset, there is no parent checkout to
+  // protect and the backstop no-ops, so tests are unaffected either way.
+  WORKSPACE_GUARD_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
   // --- Mirror: keep this checkout and the pipeline's dev copy of it in step
   // through their shared remote (orchestrator/mirrorSync.ts). Unset
   // MIRROR_REPO_PATH disables it, which is why tests and any other checkout are
@@ -164,6 +173,7 @@ export const config = {
   gitPushTimeoutMs: parsed.GIT_PUSH_TIMEOUT_MS,
   autoPushEnabled: parsed.AUTO_PUSH_ENABLED,
   autoCommitEnabled: parsed.AUTO_COMMIT_ENABLED,
+  workspaceGuardEnabled: parsed.WORKSPACE_GUARD_ENABLED,
   mirrorEnabled: parsed.MIRROR_ENABLED,
   mirrorRepoPath: parsed.MIRROR_REPO_PATH,
   mirrorBranch: parsed.MIRROR_BRANCH,
