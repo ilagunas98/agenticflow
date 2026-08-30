@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildServer } from '../src/api/server.js';
 import type { QueryFn } from '../src/claude/client.js';
 import { ClaudeClient } from '../src/claude/client.js';
-import { SUBMIT_PLAN_MCP_NAME } from '../src/claude/tools/submissionTools.js';
+import { SUBMIT_PLAN_MCP_NAME, SUBMIT_PLAN_TOOL } from '../src/claude/tools/submissionTools.js';
 import {
   loadState,
   recoverProject,
@@ -13,16 +13,19 @@ import {
 import { PlanningStageHandler } from '../src/orchestrator/stages/planning.js';
 import * as paths from '../src/projects/paths.js';
 import { planSubmissionSchema } from '../src/projects/schemas.js';
-import { readFrontmatterDoc, writeFrontmatterDoc } from '../src/utils/markdown.js';
+import { readFrontmatterDoc } from '../src/utils/markdown.js';
+import { callSdkTool } from './testHelpers.js';
 
 const PROJECT_ID = 'test-widget-app';
 
 /**
  * A canned SDKMessage stream standing in for a real Claude Code subprocess.
- * It directly performs the same file write the real `submit_plan` MCP tool
- * handler would (see src/claude/tools/submissionTools.ts) so this test
- * exercises the orchestrator/state-machine/API plumbing end-to-end without
- * spawning a real subprocess or spending API cost.
+ * It genuinely invokes the real `submit_plan` MCP tool handler (via
+ * `callSdkTool`, over an in-memory MCP transport) rather than hand-simulating
+ * its side effect, so this test exercises the orchestrator/state-machine/API
+ * plumbing end-to-end — including the postcondition check that now requires
+ * the tool to have actually fired — without spawning a real subprocess or
+ * spending API cost.
  */
 function makeFakeQueryFn(sessionId: string): QueryFn {
   return async function* fakeQuery({ options }) {
@@ -50,6 +53,8 @@ function makeFakeQueryFn(sessionId: string): QueryFn {
       openQuestions: [],
     });
 
+    await callSdkTool(options!.mcpServers!.submissions as any, SUBMIT_PLAN_TOOL, submission);
+
     yield {
       type: 'assistant',
       session_id: sessionId,
@@ -67,16 +72,6 @@ function makeFakeQueryFn(sessionId: string): QueryFn {
         usage: {},
       },
     } as any;
-
-    // Simulate the real submit_plan tool handler's side effect.
-    const loopId = (await loadState(PROJECT_ID))?.currentLoopId;
-    if (!loopId) throw new Error('test setup error: no active loop');
-    await fs.mkdir(paths.planDir(PROJECT_ID, loopId), { recursive: true });
-    const doc = writeFrontmatterDoc(
-      { loopId, summary: submission.summary, risks: submission.risks, openQuestions: submission.openQuestions },
-      submission.markdown,
-    );
-    await fs.writeFile(paths.planMdPath(PROJECT_ID, loopId), doc, 'utf8');
 
     yield {
       type: 'result',
@@ -275,6 +270,13 @@ describe('Restart recovery', () => {
       new PlanningStageHandler(
         new ClaudeClient(async function* spy({ options }) {
           seenOptions = options;
+          const submission = planSubmissionSchema.parse({
+            markdown: '# Resumed plan\n\nContinuing from where the session left off.',
+            summary: 'Resumed plan summary.',
+            risks: [],
+            openQuestions: [],
+          });
+          await callSdkTool(options!.mcpServers!.submissions as any, SUBMIT_PLAN_TOOL, submission);
           yield {
             type: 'result',
             subtype: 'success',

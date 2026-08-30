@@ -19,6 +19,12 @@ export type PipelineEventType =
   // union in step with events/bus.ts.
   | 'app_update'
   | 'retention_pruned'
+  // Task Scheduler (orchestrator/scheduler.ts). Payload shapes mirror
+  // events/bus.ts's PipelineEventType exactly — keep the two in sync.
+  | 'schedule_created'
+  | 'schedule_cancelled'
+  | 'schedule_fired'
+  | 'retry_suggested'
   // Terminal for this project: the directory is gone by the time it arrives.
   | 'project_deleted';
 
@@ -104,6 +110,17 @@ export function useProjectEvents(projectId: string | undefined) {
       if (event.type === 'retention_pruned') {
         void queryClient.invalidateQueries({ queryKey: ['retention', projectId] });
       }
+      // A scheduled task being created/cancelled/fired, or a new retry
+      // suggestion appearing, all change what SchedulePanel/RetrySuggestionPanel
+      // should show — SSE is the source of truth here, not polling.
+      if (
+        event.type === 'schedule_created' ||
+        event.type === 'schedule_cancelled' ||
+        event.type === 'schedule_fired' ||
+        event.type === 'retry_suggested'
+      ) {
+        void queryClient.invalidateQueries({ queryKey: ['schedule', projectId] });
+      }
     };
 
     const types: PipelineEventType[] = [
@@ -120,6 +137,10 @@ export function useProjectEvents(projectId: string | undefined) {
       'mirror_sync',
       'project_deleted',
       'retention_pruned',
+      'schedule_created',
+      'schedule_cancelled',
+      'schedule_fired',
+      'retry_suggested',
     ];
     for (const type of types) source.addEventListener(type, handle);
 

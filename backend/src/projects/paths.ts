@@ -239,6 +239,15 @@ export function scheduleLastRunPath(projectId: string): string {
 }
 
 /**
+ * At most one pending consent-gated retry suggestion per project (see
+ * `RetryScheduleSuggestion`) — a sibling of `task.json` in the same
+ * `schedule/` directory, never inside `pipeline/`.
+ */
+export function retryScheduleSuggestionPath(projectId: string): string {
+  return path.join(scheduleDir(projectId), 'retry-suggestion.json');
+}
+
+/**
  * App-level self-update state — deliberately a sibling of `projects/` rather
  * than inside it: it describes the *server's own* checkout, not any one
  * project, and must survive the restart an update causes.

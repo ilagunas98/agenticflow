@@ -51,10 +51,22 @@ export interface SubmissionContext {
 }
 
 /**
+ * A pipeline-gate submission server pairs its MCP server with a way to check,
+ * after the run ends, whether the gate tool actually fired — a stage handler
+ * resolving without this having flipped means the run never produced its
+ * artifact, even if the SDK reported overall success.
+ */
+export interface SubmissionServerHandle {
+  server: ReturnType<typeof createSdkMcpServer>;
+  wasSubmitted: () => boolean;
+}
+
+/**
  * Builds the Planning stage's submissions MCP server (just `submit_plan`) —
  * this stage's only permitted MCP tool alongside its read-only filesystem tools.
  */
-export function buildSubmissionsServer(ctx: SubmissionContext) {
+export function buildSubmissionsServer(ctx: SubmissionContext): SubmissionServerHandle {
+  let submitted = false;
   const submitPlan = tool(
     SUBMIT_PLAN_TOOL,
     'Submit the finished project plan. Call this exactly once, when the plan is complete. ' +
@@ -82,13 +94,15 @@ export function buildSubmissionsServer(ctx: SubmissionContext) {
         submission.markdown,
       );
       await fs.writeFile(paths.planMdPath(ctx.projectId, ctx.loopId), doc, 'utf8');
+      submitted = true;
       return {
         content: [{ type: 'text' as const, text: 'Plan submitted and recorded. You may end your turn now.' }],
       };
     },
   );
 
-  return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitPlan] });
+  const server = createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitPlan] });
+  return { server, wasSubmitted: () => submitted };
 }
 
 /**
@@ -99,7 +113,8 @@ export function buildSubmissionsServer(ctx: SubmissionContext) {
  * live `code/.claude/agents/` discovery path. Promotion into that live path
  * happens separately, only on human approval (see orchestrator/agentTeamPromotion.ts).
  */
-export function buildAgentTeamSubmissionServer(ctx: SubmissionContext) {
+export function buildAgentTeamSubmissionServer(ctx: SubmissionContext): SubmissionServerHandle {
+  let submitted = false;
   const submitAgentTeam = tool(
     SUBMIT_AGENT_TEAM_TOOL,
     'Submit the designed subagent team for implementing the approved plan. Call this exactly once. ' +
@@ -156,6 +171,7 @@ export function buildAgentTeamSubmissionServer(ctx: SubmissionContext) {
       });
       await fs.writeFile(paths.agentTeamManifestPath(ctx.projectId, ctx.loopId), JSON.stringify(manifest, null, 2), 'utf8');
 
+      submitted = true;
       return {
         content: [
           {
@@ -167,7 +183,8 @@ export function buildAgentTeamSubmissionServer(ctx: SubmissionContext) {
     },
   );
 
-  return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitAgentTeam] });
+  const server = createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitAgentTeam] });
+  return { server, wasSubmitted: () => submitted };
 }
 
 /**
@@ -175,7 +192,8 @@ export function buildAgentTeamSubmissionServer(ctx: SubmissionContext) {
  * (`mark_implementation_complete`). Writing `changes.diff` is handled by the
  * stage handler itself (via git, after the run), not by this tool.
  */
-export function buildImplementationCompletionServer(ctx: SubmissionContext) {
+export function buildImplementationCompletionServer(ctx: SubmissionContext): SubmissionServerHandle {
+  let submitted = false;
   const markComplete = tool(
     MARK_IMPLEMENTATION_COMPLETE_TOOL,
     'Mark the implementation work for this loop complete. Call this exactly once, when you are done. ' +
@@ -193,13 +211,15 @@ export function buildImplementationCompletionServer(ctx: SubmissionContext) {
         JSON.stringify({ ...submission, submittedAt: new Date().toISOString() }, null, 2),
         'utf8',
       );
+      submitted = true;
       return {
         content: [{ type: 'text' as const, text: 'Implementation marked complete. You may end your turn now.' }],
       };
     },
   );
 
-  return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [markComplete] });
+  const server = createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [markComplete] });
+  return { server, wasSubmitted: () => submitted };
 }
 
 /**
@@ -208,7 +228,8 @@ export function buildImplementationCompletionServer(ctx: SubmissionContext) {
  * `knowledge/knowledge.jsonl`, regenerating the digest — extraction IS this
  * stage's job, so no separate summarization call is needed.
  */
-export function buildBugfixSubmissionServer(ctx: SubmissionContext) {
+export function buildBugfixSubmissionServer(ctx: SubmissionContext): SubmissionServerHandle {
+  let submitted = false;
   const submitLearnings = tool(
     SUBMIT_LEARNINGS_TOOL,
     'Submit a summary of the bug fixes made and any learnings worth remembering for future loops. ' +
@@ -243,6 +264,7 @@ export function buildBugfixSubmissionServer(ctx: SubmissionContext) {
         await fs.appendFile(paths.bugfixLearningsJsonlPath(ctx.projectId, ctx.loopId), lines, 'utf8');
       }
 
+      submitted = true;
       return {
         content: [
           {
@@ -254,7 +276,8 @@ export function buildBugfixSubmissionServer(ctx: SubmissionContext) {
     },
   );
 
-  return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitLearnings] });
+  const server = createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitLearnings] });
+  return { server, wasSubmitted: () => submitted };
 }
 
 /**

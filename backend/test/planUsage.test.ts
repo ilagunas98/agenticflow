@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildServer } from '../src/api/server.js';
-import { evaluateLowCostWindow } from '../src/claude/planUsageService.js';
+import { evaluateHighUsage, evaluateLowCostWindow, type PlanUsage } from '../src/claude/planUsageService.js';
 
 // Covers the threshold rule behind the "cheap usage window" banner, and proves
 // the route is inert without a registered probe. No probe is registered here —
@@ -81,6 +81,69 @@ describe('evaluateLowCostWindow: claude/planUsageService.ts', () => {
     const strict = { maxUtilizationPct: 25, maxMinutesToReset: 30 };
     expect(evaluateLowCostWindow(fiveHour(40, 20), NOW, strict).lowCost).toBe(false);
     expect(evaluateLowCostWindow(fiveHour(10, 20), NOW, strict).lowCost).toBe(true);
+  });
+});
+
+describe('evaluateHighUsage: claude/planUsageService.ts', () => {
+  const THRESHOLD = 90;
+
+  function usage(overrides: Partial<PlanUsage> = {}): PlanUsage {
+    return {
+      enabled: true,
+      available: true,
+      lowCostWindow: false,
+      subscriptionType: 'pro',
+      thresholds: { maxUtilizationPct: 50, maxMinutesToReset: 60 },
+      checkedAt: NOW.toISOString(),
+      ...overrides,
+    };
+  }
+
+  it('below threshold on both windows yields no breaches', () => {
+    const breaches = evaluateHighUsage(
+      usage({
+        fiveHour: { utilization: 50, resetsAt: null, minutesToReset: null },
+        sevenDay: { utilization: 10, resetsAt: null },
+      }),
+      THRESHOLD,
+    );
+    expect(breaches).toEqual([]);
+  });
+
+  it('exactly at the threshold is a breach — inclusive, matching "90% or higher"', () => {
+    const breaches = evaluateHighUsage(
+      usage({ fiveHour: { utilization: 90, resetsAt: '2026-08-30T10:00:00.000Z', minutesToReset: 30 } }),
+      THRESHOLD,
+    );
+    expect(breaches).toEqual([
+      { window: 'five_hour', utilizationPct: 90, resetsAt: '2026-08-30T10:00:00.000Z' },
+    ]);
+  });
+
+  it('usage.available === false yields no breaches regardless of the numbers', () => {
+    const breaches = evaluateHighUsage(
+      usage({
+        available: false,
+        fiveHour: { utilization: 99, resetsAt: null, minutesToReset: null },
+        sevenDay: { utilization: 99, resetsAt: null },
+      }),
+      THRESHOLD,
+    );
+    expect(breaches).toEqual([]);
+  });
+
+  it('both windows breaching returns both', () => {
+    const breaches = evaluateHighUsage(
+      usage({
+        fiveHour: { utilization: 95, resetsAt: '2026-08-30T10:00:00.000Z', minutesToReset: 30 },
+        sevenDay: { utilization: 91, resetsAt: '2026-09-05T00:00:00.000Z' },
+      }),
+      THRESHOLD,
+    );
+    expect(breaches).toEqual([
+      { window: 'five_hour', utilizationPct: 95, resetsAt: '2026-08-30T10:00:00.000Z' },
+      { window: 'seven_day', utilizationPct: 91, resetsAt: '2026-09-05T00:00:00.000Z' },
+    ]);
   });
 });
 

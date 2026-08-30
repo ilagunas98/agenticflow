@@ -5,12 +5,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildServer } from '../src/api/server.js';
 import type { QueryFn } from '../src/claude/client.js';
 import { ClaudeClient } from '../src/claude/client.js';
-import { renderSubagentFile } from '../src/claude/subagentFiles.js';
 import {
   MARK_IMPLEMENTATION_COMPLETE_MCP_NAME,
+  MARK_IMPLEMENTATION_COMPLETE_TOOL,
   SUBMIT_AGENT_TEAM_MCP_NAME,
+  SUBMIT_AGENT_TEAM_TOOL,
   SUBMIT_LEARNINGS_MCP_NAME,
+  SUBMIT_LEARNINGS_TOOL,
   SUBMIT_PLAN_MCP_NAME,
+  SUBMIT_PLAN_TOOL,
 } from '../src/claude/tools/submissionTools.js';
 import { config } from '../src/config.js';
 import { loadState, registerStageHandler } from '../src/orchestrator/orchestrator.js';
@@ -18,23 +21,16 @@ import { AgentDesignStageHandler } from '../src/orchestrator/stages/agentDesign.
 import { BugfixStageHandler } from '../src/orchestrator/stages/bugfix.js';
 import { ImplementationStageHandler } from '../src/orchestrator/stages/implementation.js';
 import { PlanningStageHandler } from '../src/orchestrator/stages/planning.js';
-import { appendKnowledgeEntries } from '../src/knowledge/knowledgeStore.js';
 import * as paths from '../src/projects/paths.js';
 import {
   agentTeamManifestSchema,
   implementationCompletionSchema,
   planSubmissionSchema,
 } from '../src/projects/schemas.js';
-import { readFrontmatterDoc, writeFrontmatterDoc } from '../src/utils/markdown.js';
-import { waitForStatus } from './testHelpers.js';
+import { readFrontmatterDoc } from '../src/utils/markdown.js';
+import { callSdkTool, waitForStatus } from './testHelpers.js';
 
 const PROJECT_ID = 'test-full-loop-app';
-
-async function currentLoopId(): Promise<string> {
-  const loopId = (await loadState(PROJECT_ID))?.currentLoopId;
-  if (!loopId) throw new Error('test setup error: no active loop');
-  return loopId;
-}
 
 function systemInit(sessionId: string, cwd: string) {
   return {
@@ -104,15 +100,8 @@ const makePlanningQueryFn = (): QueryFn =>
       risks: [],
       openQuestions: [],
     });
+    await callSdkTool(options!.mcpServers!.submissions as any, SUBMIT_PLAN_TOOL, submission);
     yield assistantToolUse(sessionId, SUBMIT_PLAN_MCP_NAME, submission);
-
-    const loopId = await currentLoopId();
-    await fs.mkdir(paths.planDir(PROJECT_ID, loopId), { recursive: true });
-    await fs.writeFile(
-      paths.planMdPath(PROJECT_ID, loopId),
-      writeFrontmatterDoc({ loopId, summary: submission.summary }, submission.markdown),
-      'utf8',
-    );
     yield resultSuccess(sessionId, 0.01);
   };
 
@@ -138,20 +127,8 @@ const makeAgentDesignQueryFn = (): QueryFn =>
       },
     ];
     const submission = { orchestrationNotes: 'Delegate review to code-reviewer, tests to test-runner.', agents };
+    await callSdkTool(options!.mcpServers!.submissions as any, SUBMIT_AGENT_TEAM_TOOL, submission);
     yield assistantToolUse(sessionId, SUBMIT_AGENT_TEAM_MCP_NAME, submission);
-
-    const loopId = await currentLoopId();
-    const dir = paths.agentTeamDir(PROJECT_ID, loopId);
-    await fs.mkdir(dir, { recursive: true });
-    for (const agent of agents) {
-      await fs.writeFile(paths.agentTeamMdPath(PROJECT_ID, loopId, agent.name), renderSubagentFile(agent), 'utf8');
-    }
-    const manifest = agentTeamManifestSchema.parse({
-      orchestrationNotes: submission.orchestrationNotes,
-      agents: agents.map(({ systemPrompt: _sp, ...rest }) => rest),
-    });
-    await fs.writeFile(paths.agentTeamManifestPath(PROJECT_ID, loopId), JSON.stringify(manifest, null, 2), 'utf8');
-
     yield resultSuccess(sessionId, 0.02);
   };
 
@@ -172,16 +149,8 @@ const makeImplementationQueryFn = (fileContent: string): QueryFn =>
       knownIssues: [],
       filesTouched: ['hello.txt'],
     });
+    await callSdkTool(options!.mcpServers!.submissions as any, MARK_IMPLEMENTATION_COMPLETE_TOOL, completion);
     yield assistantToolUse(sessionId, MARK_IMPLEMENTATION_COMPLETE_MCP_NAME, completion);
-
-    const loopId = await currentLoopId();
-    await fs.mkdir(paths.implementationDir(PROJECT_ID, loopId), { recursive: true });
-    await fs.writeFile(
-      paths.implementationCompletionPath(PROJECT_ID, loopId),
-      JSON.stringify({ ...completion, submittedAt: new Date().toISOString() }, null, 2),
-      'utf8',
-    );
-
     yield resultSuccess(sessionId, 0.05);
   };
 
@@ -196,17 +165,8 @@ const makeBugfixQueryFn = (): QueryFn =>
         { category: 'testing', title: 'Keep fixtures tiny', body: 'A one-file toy fixture is enough to exercise the pipeline.', tags: ['process'] },
       ],
     };
+    await callSdkTool(options!.mcpServers!.submissions as any, SUBMIT_LEARNINGS_TOOL, submission);
     yield assistantToolUse(sessionId, SUBMIT_LEARNINGS_MCP_NAME, submission);
-
-    const loopId = await currentLoopId();
-    await fs.mkdir(paths.bugfixDir(PROJECT_ID, loopId), { recursive: true });
-    await fs.writeFile(
-      paths.bugfixReportPath(PROJECT_ID, loopId),
-      writeFrontmatterDoc({ loopId, learningsCount: submission.learnings.length }, submission.fixesSummary),
-      'utf8',
-    );
-    await appendKnowledgeEntries(PROJECT_ID, loopId, submission.learnings);
-
     yield resultSuccess(sessionId, 0.03);
   };
 

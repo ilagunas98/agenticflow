@@ -1,12 +1,12 @@
-import { claudeClient, type ClaudeClient } from '../../claude/client.js';
+import { claudeClient, StageSubmissionMissingError, type ClaudeClient } from '../../claude/client.js';
 import { assemblePlanningContext } from '../../claude/contextAssembly.js';
 import { recordSession } from '../../claude/sessionIndex.js';
-import { buildSubmissionsServer, SUBMIT_PLAN_MCP_NAME } from '../../claude/tools/submissionTools.js';
+import { buildSubmissionsServer, SUBMIT_PLAN_MCP_NAME, SUBMIT_PLAN_TOOL } from '../../claude/tools/submissionTools.js';
 import * as paths from '../../projects/paths.js';
 import { getProject } from '../../projects/projectStore.js';
 import { logger } from '../../utils/logger.js';
 import type { StageHandler, StageRunContext, StageRunResult } from '../orchestrator.js';
-import { publishCost, resumeOptions, runSuffix, streamToEventBus } from './stageSupport.js';
+import { detectRateLimitHint, publishCost, resumeOptions, runSuffix, streamToEventBus } from './stageSupport.js';
 
 const READONLY_TOOLS = ['Read', 'Grep', 'Glob'];
 
@@ -32,7 +32,7 @@ export class PlanningStageHandler implements StageHandler {
         allowedTools: [...READONLY_TOOLS, SUBMIT_PLAN_MCP_NAME],
         disallowedTools: ['Write', 'Edit', 'Bash', 'NotebookEdit'],
         permissionMode: 'dontAsk',
-        mcpServers: { submissions: submissionsServer },
+        mcpServers: { submissions: submissionsServer.server },
         // Only project-scoped settings. Omitting this loads the *operator's*
         // ~/.claude settings into every run, which makes a stage's prompt depend
         // on which machine the server happens to run on and silently invalidates
@@ -44,6 +44,15 @@ export class PlanningStageHandler implements StageHandler {
     });
 
     await recordSession(ctx.projectId, ctx.loopId, ctx.stage, result.sessionId, cwd);
+    if (!submissionsServer.wasSubmitted()) {
+      throw new StageSubmissionMissingError(
+        SUBMIT_PLAN_TOOL,
+        result.sessionId,
+        result.costUsd,
+        result.tokens,
+        detectRateLimitHint(result.messages),
+      );
+    }
     publishCost(ctx, result);
     logger.info(
       { projectId: ctx.projectId, loopId: ctx.loopId, costUsd: result.costUsd },

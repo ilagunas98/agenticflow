@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../config.js';
-import { ClaudeQueryFailedError } from '../claude/client.js';
+import { ClaudeQueryFailedError, StageSubmissionMissingError } from '../claude/client.js';
 import { getSession } from '../claude/sessionIndex.js';
 import { recordSpend } from '../claude/spendLedger.js';
 import type { TokenUsage } from '../claude/tokenUsage.js';
@@ -35,7 +35,11 @@ import {
 import { triggerMirrorSync } from './mirrorSync.js';
 import { triggerRemotePush } from './remoteSync.js';
 import { triggerRetentionPrune } from './retention.js';
-import { createScheduledTask, registerStageStarter } from './scheduler.js';
+import {
+  createScheduledTask,
+  maybeSuggestScheduledRetry,
+  registerStageStarter,
+} from './scheduler.js';
 import {
   canTransition,
   isClaudeStage,
@@ -361,12 +365,23 @@ export async function startStage(
       // A failed run still cost money. Bill it before recording the failure, so
       // the ledger reflects what was actually spent rather than only what
       // succeeded — otherwise a stage that dies at `error_max_turns` reports $0.
-      if (err instanceof ClaudeQueryFailedError && err.costUsd !== undefined) {
+      if (
+        (err instanceof ClaudeQueryFailedError || err instanceof StageSubmissionMissingError) &&
+        err.costUsd !== undefined
+      ) {
         await noteSpend(projectId, loopId, stage, err.costUsd, err.tokens).catch((e) => {
           logger.warn({ projectId, loopId, stage, err: e }, 'failed to record spend for failed run');
         });
       }
       await failStage(projectId, err instanceof Error ? err.message : String(err));
+      if (err instanceof StageSubmissionMissingError) {
+        await maybeSuggestScheduledRetry(projectId, loopId, stage).catch((e) => {
+          logger.warn(
+            { projectId, loopId, stage, err: e },
+            'failed to evaluate retry-suggestion after stage failure',
+          );
+        });
+      }
     } finally {
       release();
     }

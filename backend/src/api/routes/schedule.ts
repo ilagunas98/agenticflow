@@ -5,7 +5,9 @@ import { config } from '../../config.js';
 import { loadState, OrchestratorError } from '../../orchestrator/orchestrator.js';
 import {
   cancelScheduledTask,
+  clearRetryScheduleSuggestion,
   createScheduledTask,
+  getRetryScheduleSuggestion,
   getScheduledTask,
   readScheduleLastRun,
 } from '../../orchestrator/scheduler.js';
@@ -15,6 +17,14 @@ import { scheduleTriggerSchema } from '../../projects/schemas.js';
 const postScheduleBody = z.object({
   trigger: scheduleTriggerSchema,
   resume: z.boolean().optional(),
+});
+
+// Deliberately its own literal-true schema, distinct from ApplyReviewInput /
+// LoopLifecycleStartInput's `schedule` — a schedule trigger already IS the
+// correct deferred response to high usage, so those two bypass this consent
+// gate entirely rather than routing `acknowledgeRisks` through them.
+const acceptRetrySuggestionBody = z.object({
+  acknowledgeRisks: z.literal(true),
 });
 
 async function requireProject(app: FastifyInstance, id: string) {
@@ -47,7 +57,11 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
     const { id } = request.params as { id: string };
     await requireProject(app, id);
 
-    const [task, lastRun] = await Promise.all([getScheduledTask(id), readScheduleLastRun(id)]);
+    const [task, lastRun, suggestion] = await Promise.all([
+      getScheduledTask(id),
+      readScheduleLastRun(id),
+      getRetryScheduleSuggestion(id),
+    ]);
 
     // Purely informational: a live read of the matching usage window when the
     // active task is a reset trigger, so the UI can show "about 40 minutes
@@ -68,6 +82,7 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
       pollIntervalMs: config.schedulerPollIntervalMs,
       task,
       lastRun,
+      suggestion,
       usageHint,
     };
   });
@@ -98,5 +113,58 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
     const cancelled = await cancelScheduledTask(id);
     if (!cancelled) throw app.httpErrors.notFound(`No scheduled task for project ${id}.`);
     return cancelled;
+  });
+
+  /**
+   * Accepts a pending retry-schedule suggestion (orchestrator/scheduler.ts's
+   * `maybeSuggestScheduledRetry`), creating a real `ScheduledTask` from its
+   * trigger. Requires explicit `acknowledgeRisks: true` — the suggestion is
+   * never auto-accepted. Re-validates the suggestion against the *current*
+   * pipeline state before acting on it, exactly like `runDueTask` does for a
+   * due scheduled task: if a human has since started/resumed the stage
+   * manually or the review moved on, the suggestion is stale and is cleared
+   * with a 409 rather than silently scheduling a retry for the wrong thing.
+   */
+  app.post('/:id/schedule/retry-suggestion/accept', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = acceptRetrySuggestionBody.parse(request.body);
+    await requireProject(app, id);
+    void body; // presence + literal(true) already enforced by the schema parse above
+
+    const suggestion = await getRetryScheduleSuggestion(id);
+    if (!suggestion) throw app.httpErrors.notFound(`No pending retry suggestion for project ${id}.`);
+
+    const state = await loadState(id);
+    const stillValid =
+      state !== null &&
+      state.currentLoopId === suggestion.loopId &&
+      state.currentStage === suggestion.stage &&
+      state.currentStatus === 'failed';
+
+    if (!stillValid) {
+      await clearRetryScheduleSuggestion(id);
+      throw app.httpErrors.conflict(
+        `Retry suggestion for ${suggestion.loopId}/${suggestion.stage} is no longer valid; it has been cleared.`,
+      );
+    }
+
+    try {
+      const task = await createScheduledTask(id, state, suggestion.trigger, { resume: true });
+      await clearRetryScheduleSuggestion(id);
+      reply.code(201);
+      return task;
+    } catch (err) {
+      handleScheduleError(app, err);
+    }
+  });
+
+  /** Dismisses a pending retry-schedule suggestion with no other side effect. */
+  app.post('/:id/schedule/retry-suggestion/dismiss', async (request) => {
+    const { id } = request.params as { id: string };
+    await requireProject(app, id);
+
+    const cleared = await clearRetryScheduleSuggestion(id);
+    if (!cleared) throw app.httpErrors.notFound(`No pending retry suggestion for project ${id}.`);
+    return cleared;
   });
 }

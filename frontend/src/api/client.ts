@@ -21,18 +21,49 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // a pre-loop sync block (`code/` diverged from its remote) explains the
     // remedy in its message, and rendering the raw body would bury it.
     const text = await res.text();
-    let message: string | undefined;
+    let parsed: { error?: string; message?: string; breaches?: HighUsageBreach[] } | undefined;
     try {
-      const body = JSON.parse(text) as { error?: string; message?: string };
-      message = body.message ?? body.error;
+      parsed = JSON.parse(text) as { error?: string; message?: string; breaches?: HighUsageBreach[] };
     } catch {
       // Not JSON — fall through to the raw text below.
+    }
+    const message = parsed?.message ?? parsed?.error;
+    // A new, narrow precedent for this shared helper: the three usage-gated
+    // routes (`POST /:id/loops`, `/:id/stage/start`, `/:id/stage/review`) send
+    // this specific 409 body when plan usage is high. Every other caller of
+    // `request()` never sees this shape, so this branch is additive — it does
+    // not change behavior for any existing caller, and `PipelineApiError` is
+    // still a plain `Error` so an untouched `catch (err) { ... (err as
+    // Error).message }` keeps working exactly as before.
+    if (res.status === 409 && parsed?.error === 'high_usage_warning' && Array.isArray(parsed.breaches)) {
+      throw new PipelineApiError(message ?? 'Plan usage is too high right now.', parsed.breaches);
     }
     throw new Error(message ?? `${init?.method ?? 'GET'} ${path} failed: ${res.status} ${text}`);
   }
   const contentType = res.headers.get('content-type') ?? '';
   if (contentType.includes('application/json')) return res.json() as Promise<T>;
   return res.text() as unknown as Promise<T>;
+}
+
+/**
+ * Thrown by `request()` for the 409 `{ error: 'high_usage_warning', message,
+ * breaches }` body the three usage-gated routes can send (`POST /:id/loops`,
+ * `/:id/stage/start`, `/:id/stage/review` — see `api/routes/pipeline.ts`'s
+ * `checkHighUsage`). Unlike `RemoteApiError`/`UpdateApiError`, which each have
+ * their own dedicated request wrapper, this rides on the shared `request()`
+ * helper that many other callers use — so it stays a plain `Error` subclass
+ * with a normal `.message`, and a caller that only does
+ * `catch (err) { if (err instanceof Error) ... }` keeps working unchanged.
+ * Callers that want the structured breach data narrow with
+ * `instanceof PipelineApiError` to read `.breaches`.
+ */
+export class PipelineApiError extends Error {
+  breaches: HighUsageBreach[];
+  constructor(message: string, breaches: HighUsageBreach[]) {
+    super(message);
+    this.name = 'PipelineApiError';
+    this.breaches = breaches;
+  }
 }
 
 /** Carries the structured `kind` the remote endpoints attach to failure bodies
@@ -485,6 +516,8 @@ export interface ReviewInput {
   editedContent?: string;
   notes?: string;
   rewindTo?: Stage;
+  /** Resubmit past a 409 `high_usage_warning` from this same call. */
+  acknowledgeRisks?: boolean;
 }
 
 export interface UsageWindow {
@@ -504,6 +537,74 @@ export interface PlanUsage {
   thresholds: { maxUtilizationPct: number; maxMinutesToReset: number };
   checkedAt: string;
   stale?: boolean;
+}
+
+/** Mirrors `claude/planUsageService.ts`'s `HighUsageBreach` — one usage window
+ * that was at or above the configured threshold when a gated route refused. */
+export interface HighUsageBreach {
+  window: 'five_hour' | 'seven_day';
+  utilizationPct: number;
+  resetsAt: string | null;
+}
+
+// --- Task Scheduler (backend/src/orchestrator/scheduler.ts) — mirrors
+// projects/schemas.ts's scheduleTriggerSchema / scheduledTaskSchema /
+// retryScheduleSuggestionSchema / scheduleRunLogSchema. Only the read
+// (`getSchedule`) and the consent-gated retry-suggestion accept/dismiss calls
+// are wired up on the frontend so far — a general manual createSchedule/
+// cancelSchedule UI is explicitly out of scope for this loop (see CLAUDE.md's
+// "Known gaps" note).
+export type ScheduleTrigger =
+  | { type: 'at'; runAt: string }
+  | { type: 'next_5h_reset' }
+  | { type: 'next_weekly_reset' };
+
+export interface ScheduledTask {
+  id: string;
+  loopId: string;
+  stage: Stage;
+  trigger: ScheduleTrigger;
+  createdAt: string;
+  fallbackAt?: string;
+  resumeIfAvailable?: boolean;
+  resume?: boolean;
+}
+
+/**
+ * A reactive, consent-gated suggestion offered after a stage fails while plan
+ * usage is high — never auto-accepted. See `retryScheduleSuggestionSchema`.
+ */
+export interface RetryScheduleSuggestion {
+  id: string;
+  loopId: string;
+  stage: Stage;
+  createdAt: string;
+  trigger: ScheduleTrigger;
+  window: 'five_hour' | 'seven_day';
+  utilizationPct: number;
+  resetsAt: string | null;
+  reason: string;
+}
+
+export interface ScheduleRunLog {
+  at: string;
+  ok: boolean;
+  taskId: string;
+  loopId: string;
+  stage: Stage;
+  trigger: ScheduleTrigger;
+  error?: string;
+}
+
+/** `GET /:id/schedule`'s response shape. */
+export interface ScheduleInfo {
+  enabled: boolean;
+  pollIntervalMs: number;
+  task?: ScheduledTask;
+  lastRun?: ScheduleRunLog;
+  suggestion?: RetryScheduleSuggestion;
+  /** A live read of the matching usage window when the active task is a reset trigger. */
+  usageHint?: { utilization: number | null; resetsAt: string | null };
 }
 
 export const api = {
@@ -531,13 +632,24 @@ export const api = {
     }),
 
   getState: (id: string) => request<StateAndHistory>(`/api/projects/${id}/state`),
-  /** Either promote an existing ideation entry, or supply a fresh idea inline. */
-  startLoop: (id: string, input: { ideationEntryId: string } | { title: string; ideaMarkdown: string }) =>
-    request<PipelineState>(`/api/projects/${id}/loops`, { method: 'POST', body: JSON.stringify(input) }),
-  startStage: (id: string, opts: { resume?: boolean } = {}) =>
+  /**
+   * Either promote an existing ideation entry, or supply a fresh idea inline.
+   * `acknowledgeRisks: true` resubmits past a 409 `high_usage_warning` from a
+   * prior call with the same input.
+   */
+  startLoop: (
+    id: string,
+    input: { ideationEntryId: string } | { title: string; ideaMarkdown: string },
+    opts: { acknowledgeRisks?: boolean } = {},
+  ) =>
+    request<PipelineState>(`/api/projects/${id}/loops`, {
+      method: 'POST',
+      body: JSON.stringify({ ...input, ...opts }),
+    }),
+  startStage: (id: string, opts: { resume?: boolean; acknowledgeRisks?: boolean } = {}) =>
     request<PipelineState>(`/api/projects/${id}/stage/start`, {
       method: 'POST',
-      body: JSON.stringify({ resume: opts.resume ?? false }),
+      body: JSON.stringify({ resume: opts.resume ?? false, acknowledgeRisks: opts.acknowledgeRisks }),
     }),
   completeStageStub: (id: string, summary: string) =>
     request<PipelineState>(`/api/projects/${id}/stage/complete-stub`, {
@@ -610,6 +722,19 @@ export const api = {
     request<RetentionPruneResult>(`/api/projects/${id}/retention/prune`, {
       method: 'POST',
       body: JSON.stringify(keepLoops ? { keepLoops } : {}),
+    }),
+
+  // Task Scheduler reads + the consent-gated retry-suggestion actions. No
+  // manual createSchedule/cancelSchedule here — out of scope for this loop.
+  getSchedule: (id: string) => request<ScheduleInfo>(`/api/projects/${id}/schedule`),
+  acceptRetrySuggestion: (id: string) =>
+    request<ScheduledTask>(`/api/projects/${id}/schedule/retry-suggestion/accept`, {
+      method: 'POST',
+      body: JSON.stringify({ acknowledgeRisks: true }),
+    }),
+  dismissRetrySuggestion: (id: string) =>
+    request<RetryScheduleSuggestion>(`/api/projects/${id}/schedule/retry-suggestion/dismiss`, {
+      method: 'POST',
     }),
 
   // App self-update — see `requestUpdate` for why these don't use `request`.

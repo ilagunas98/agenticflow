@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type PipelineState, type SpendRecord, type Stage } from '../api/client';
+import { api, PipelineApiError, type PipelineState, type SpendRecord, type Stage } from '../api/client';
 import { LoopRing } from '../components/LoopRing';
 import { DeleteProjectPanel } from '../components/DeleteProjectPanel';
 import { ProportionBar } from '../components/charts/ProportionBar';
@@ -22,6 +23,8 @@ import { StatusBadge } from '../components/StatusBadge';
 import { LiveOutputStream } from '../components/LiveOutputStream';
 import { RemotePanel } from '../components/RemotePanel';
 import { RetentionPanel } from '../components/RetentionPanel';
+import { RetrySuggestionPanel } from '../components/RetrySuggestionPanel';
+import { UsageWarningBanner } from '../components/UsageWarningBanner';
 
 const CLAUDE_STAGES: Stage[] = ['PLANNING', 'AGENT_DESIGN', 'IMPLEMENTATION', 'BUGFIX'];
 const STARTABLE_STATUSES = new Set(['pending', 'rejected', 'failed', 'failed_interrupted']);
@@ -111,10 +114,18 @@ export function ProjectDetailPage() {
   });
   const { events, connected } = useProjectEvents(projectId);
 
+  // Tracks the options of the most recent Start/Resume click so "Proceed
+  // anyway" on a high-usage 409 can resubmit the same call with
+  // acknowledgeRisks: true rather than losing which button was pressed.
+  const [lastStartOpts, setLastStartOpts] = useState<{ resume?: boolean }>({});
   const startStage = useMutation({
-    mutationFn: (opts: { resume?: boolean } = {}) => api.startStage(projectId, opts),
+    mutationFn: (opts: { resume?: boolean; acknowledgeRisks?: boolean } = {}) => api.startStage(projectId, opts),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['state', projectId] }),
   });
+  const runStartStage = (opts: { resume?: boolean } = {}) => {
+    setLastStartOpts(opts);
+    startStage.mutate(opts);
+  };
 
   if (projectQuery.isLoading || stateQuery.isLoading) {
     return (
@@ -280,7 +291,7 @@ export function ProjectDetailPage() {
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => startStage.mutate({})}
+            onClick={() => runStartStage({})}
             disabled={startStage.isPending}
           >
             {startStage.isPending
@@ -294,7 +305,7 @@ export function ProjectDetailPage() {
           <button
             type="button"
             className="btn btn-ghost"
-            onClick={() => startStage.mutate({ resume: true })}
+            onClick={() => runStartStage({ resume: true })}
             disabled={startStage.isPending}
             title={`Continue SDK session ${resumable.sdkSessionId}`}
           >
@@ -313,10 +324,22 @@ export function ProjectDetailPage() {
           Knowledge base
         </Link>
       </div>
-      {startStage.isError && <p className="callout-error">{(startStage.error as Error).message}</p>}
+      {startStage.isError && startStage.error instanceof PipelineApiError ? (
+        <UsageWarningBanner
+          message={startStage.error.message}
+          breaches={startStage.error.breaches}
+          pending={startStage.isPending}
+          onProceed={() => startStage.mutate({ ...lastStartOpts, acknowledgeRisks: true })}
+          onCancel={() => startStage.reset()}
+        />
+      ) : (
+        startStage.isError && <p className="callout-error">{(startStage.error as Error).message}</p>
+      )}
       {hasFailed && !resumable?.resumable && resumable?.reason && (
         <p className="callout-info">Can&apos;t resume: {resumable.reason}</p>
       )}
+
+      <RetrySuggestionPanel projectId={projectId} />
 
       {needsNewLoop && (
         <div className="section">

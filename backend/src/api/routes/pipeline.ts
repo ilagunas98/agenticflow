@@ -1,5 +1,6 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
+import { evaluateHighUsage, getPlanUsage, type HighUsageBreach } from '../../claude/planUsageService.js';
 import { readSpendLedger } from '../../claude/spendLedger.js';
 import { config } from '../../config.js';
 import {
@@ -21,13 +22,22 @@ import { scheduleTriggerSchema, stageSchema } from '../../projects/schemas.js';
  * `schedule` is optional on both branches: when present, orchestrator.ts's
  * `startLoop` defers Planning's start (via the Task Scheduler) instead of
  * auto-advancing into it immediately. See orchestrator.ts's `startLoop`.
+ * `acknowledgeRisks` is likewise optional on both branches — Part C's proactive
+ * usage gate (`checkHighUsage` below) reads it and it is always stripped out
+ * before the rest of the body reaches `startLoop`, so it never leaks into
+ * `LoopLifecycleStartInput`.
  */
 const startLoopBody = z.union([
-  z.object({ ideationEntryId: z.string().min(1), schedule: scheduleTriggerSchema.optional() }),
+  z.object({
+    ideationEntryId: z.string().min(1),
+    schedule: scheduleTriggerSchema.optional(),
+    acknowledgeRisks: z.boolean().optional(),
+  }),
   z.object({
     title: z.string().min(1),
     ideaMarkdown: z.string().min(1),
     schedule: scheduleTriggerSchema.optional(),
+    acknowledgeRisks: z.boolean().optional(),
   }),
 ]);
 
@@ -36,7 +46,7 @@ const completeStubBody = z.object({
 });
 
 const startStageBody = z
-  .object({ resume: z.boolean().default(false) })
+  .object({ resume: z.boolean().default(false), acknowledgeRisks: z.boolean().optional() })
   .default({ resume: false });
 
 const reviewBody = z.object({
@@ -47,6 +57,9 @@ const reviewBody = z.object({
   // Defer the next stage's start instead of auto-advancing immediately.
   // See orchestrator.ts's `ApplyReviewInput.schedule`.
   schedule: scheduleTriggerSchema.optional(),
+  // Part C's proactive usage gate — stripped out before the rest of the body
+  // reaches `applyReview`, so it never leaks into `ApplyReviewInput`.
+  acknowledgeRisks: z.boolean().optional(),
 });
 
 function handlePipelineError(app: FastifyInstance, err: unknown): never {
@@ -54,6 +67,49 @@ function handlePipelineError(app: FastifyInstance, err: unknown): never {
     throw app.httpErrors.createError(err.statusCode, err.message);
   }
   throw err;
+}
+
+function describeBreaches(breaches: HighUsageBreach[]): string {
+  return breaches
+    .map(
+      (b) =>
+        `${b.window === 'five_hour' ? '5-hour' : '7-day'} window at ${b.utilizationPct}%${
+          b.resetsAt ? ` (resets ${b.resetsAt})` : ''
+        }`,
+    )
+    .join(', ');
+}
+
+/**
+ * Proactive usage gate for the three routes that directly start Claude work
+ * (`POST /:id/loops`, `/:id/stage/start`, `/:id/stage/review`). Runs and
+ * replies BEFORE the route calls into the orchestrator, so a blocked request
+ * leaves zero state changes — no ideation entry consumed, no review recorded,
+ * no history appended — mirroring the existing preLoopSync/DELETE-project
+ * "refuse before mutating" pattern. Deliberately lives at the route layer,
+ * not inside startLoop/applyReview/startStage themselves: those orchestrator
+ * functions are also reached from auto-advance, the scheduler, and boot
+ * recovery, none of which have a synchronous human to show a 409 to.
+ *
+ * Inherits `USAGE_BANNER_ENABLED`'s existing kill switch implicitly, exactly
+ * like Part B's `maybeSuggestScheduledRetry` — `getPlanUsage()` already
+ * returns `available: false` (hence zero breaches) whenever that probe is off
+ * or absent, so no separate kill switch is needed here.
+ */
+async function checkHighUsage(reply: FastifyReply, acknowledgeRisks: boolean | undefined): Promise<boolean> {
+  if (acknowledgeRisks) return false;
+  const usage = await getPlanUsage();
+  const breaches = evaluateHighUsage(usage, config.usageHighUtilizationPct);
+  if (!breaches.length) return false;
+  reply.code(409).send({
+    error: 'high_usage_warning',
+    message:
+      `Plan usage is at or above ${config.usageHighUtilizationPct}% (${describeBreaches(breaches)}). ` +
+      'Starting more Claude work now risks hitting the rate limit mid-run. Resubmit with ' +
+      '"acknowledgeRisks": true to proceed anyway, or add a "schedule" trigger to defer this instead.',
+    breaches,
+  });
+  return true;
 }
 
 export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
@@ -75,7 +131,11 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/:id/loops', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const { schedule, ...loopInput } = startLoopBody.parse(request.body);
+    const { schedule, acknowledgeRisks, ...loopInput } = startLoopBody.parse(request.body);
+    // A `schedule` trigger is already the correct deferred response to high
+    // usage, so it bypasses the check entirely rather than requiring a
+    // redundant acknowledgeRisks alongside it.
+    if (!schedule && (await checkHighUsage(reply, acknowledgeRisks))) return;
     try {
       const state = await startLoop(id, loopInput, schedule);
       reply.code(201);
@@ -85,9 +145,10 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post('/:id/stage/start', async (request) => {
+  app.post('/:id/stage/start', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const { resume } = startStageBody.parse(request.body ?? {});
+    const { resume, acknowledgeRisks } = startStageBody.parse(request.body ?? {});
+    if (await checkHighUsage(reply, acknowledgeRisks)) return;
     try {
       return await startStage(id, { maxConcurrent: config.maxConcurrentStageRuns, resume });
     } catch (err) {
@@ -105,11 +166,12 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post('/:id/stage/review', async (request) => {
+  app.post('/:id/stage/review', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const body = reviewBody.parse(request.body);
+    const { acknowledgeRisks, ...reviewInput } = reviewBody.parse(request.body);
+    if (!reviewInput.schedule && (await checkHighUsage(reply, acknowledgeRisks))) return;
     try {
-      return await applyReview(id, body);
+      return await applyReview(id, reviewInput);
     } catch (err) {
       handlePipelineError(app, err);
     }

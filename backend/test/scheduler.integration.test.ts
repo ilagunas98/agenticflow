@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildServer } from '../src/api/server.js';
 import { ClaudeClient, type QueryFn } from '../src/claude/client.js';
+import { SUBMIT_PLAN_TOOL } from '../src/claude/tools/submissionTools.js';
 import {
   configureAutoAdvance,
   loadState,
@@ -21,8 +22,8 @@ import {
 import { PlanningStageHandler } from '../src/orchestrator/stages/planning.js';
 import * as paths from '../src/projects/paths.js';
 import { createProject } from '../src/projects/projectStore.js';
-import type { PipelineState, ScheduledTask } from '../src/projects/schemas.js';
-import { writeFrontmatterDoc } from '../src/utils/markdown.js';
+import { planSubmissionSchema, type PipelineState, type ScheduledTask } from '../src/projects/schemas.js';
+import { callSdkTool } from './testHelpers.js';
 
 /**
  * Task Scheduler (orchestrator/scheduler.ts): defers the *start* of the next
@@ -151,16 +152,15 @@ describe('Task Scheduler: orchestrator/scheduler.ts', () => {
     let app: FastifyInstance;
     const runs: string[] = [];
 
-    const planningFn: QueryFn = async function* () {
+    const planningFn: QueryFn = async function* ({ options }) {
       runs.push('PLANNING');
-      const state = await loadState(PROJECT_INTEGRATION);
-      const loopId = state!.currentLoopId;
-      await fs.mkdir(paths.planDir(PROJECT_INTEGRATION, loopId), { recursive: true });
-      await fs.writeFile(
-        paths.planMdPath(PROJECT_INTEGRATION, loopId),
-        writeFrontmatterDoc({ loopId, summary: 'scheduled plan' }, '# Plan\n\nDo the thing, later.'),
-        'utf8',
-      );
+      const submission = planSubmissionSchema.parse({
+        markdown: '# Plan\n\nDo the thing, later.',
+        summary: 'scheduled plan',
+        risks: [],
+        openQuestions: [],
+      });
+      await callSdkTool(options!.mcpServers!.submissions as any, SUBMIT_PLAN_TOOL, submission);
       yield {
         type: 'result',
         subtype: 'success',

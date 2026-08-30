@@ -50,6 +50,14 @@ const envSchema = z.object({
   USAGE_RESET_WINDOW_MINUTES: z.coerce.number().int().positive().default(60),
   USAGE_CHECK_TTL_MS: z.coerce.number().int().positive().default(300000),
   USAGE_PROBE_TIMEOUT_MS: z.coerce.number().int().positive().default(20000),
+  // Threshold above which a stage failure that never called its submission
+  // tool (StageSubmissionMissingError) is treated as plausibly rate-limit
+  // caused, and a scheduled-retry suggestion is offered. Inherits
+  // USAGE_BANNER_ENABLED's kill switch implicitly, since getPlanUsage()
+  // already returns available:false (and therefore zero breaches) when that
+  // probe is off or absent — same "decorative when absent" posture as the
+  // usage banner, no separate kill switch needed.
+  USAGE_HIGH_UTILIZATION_PCT: z.coerce.number().min(0).max(100).default(90),
   // Per-project git remote (GitHub etc.) push/fetch/ls-remote operations. A generous
   // but finite bound — see git/remoteClient.ts's remoteGit() for why this must never
   // be allowed to hang (GIT_TERMINAL_PROMPT=0 alone isn't enough for e.g. a stalled
@@ -152,6 +160,7 @@ export const config = {
   usageResetWindowMinutes: parsed.USAGE_RESET_WINDOW_MINUTES,
   usageCheckTtlMs: parsed.USAGE_CHECK_TTL_MS,
   usageProbeTimeoutMs: parsed.USAGE_PROBE_TIMEOUT_MS,
+  usageHighUtilizationPct: parsed.USAGE_HIGH_UTILIZATION_PCT,
   gitPushTimeoutMs: parsed.GIT_PUSH_TIMEOUT_MS,
   autoPushEnabled: parsed.AUTO_PUSH_ENABLED,
   autoCommitEnabled: parsed.AUTO_COMMIT_ENABLED,

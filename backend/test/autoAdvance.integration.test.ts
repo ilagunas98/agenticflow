@@ -3,8 +3,13 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildServer } from '../src/api/server.js';
 import { ClaudeClient, type QueryFn } from '../src/claude/client.js';
-import { renderSubagentFile } from '../src/claude/subagentFiles.js';
 import { recordSpend } from '../src/claude/spendLedger.js';
+import {
+  MARK_IMPLEMENTATION_COMPLETE_TOOL,
+  SUBMIT_AGENT_TEAM_TOOL,
+  SUBMIT_LEARNINGS_TOOL,
+  SUBMIT_PLAN_TOOL,
+} from '../src/claude/tools/submissionTools.js';
 import { config } from '../src/config.js';
 import {
   configureAutoAdvance,
@@ -16,9 +21,8 @@ import { BugfixStageHandler } from '../src/orchestrator/stages/bugfix.js';
 import { ImplementationStageHandler } from '../src/orchestrator/stages/implementation.js';
 import { PlanningStageHandler } from '../src/orchestrator/stages/planning.js';
 import * as paths from '../src/projects/paths.js';
-import { agentTeamManifestSchema } from '../src/projects/schemas.js';
-import { writeFrontmatterDoc } from '../src/utils/markdown.js';
-import { waitForStatus } from './testHelpers.js';
+import { implementationCompletionSchema, planSubmissionSchema } from '../src/projects/schemas.js';
+import { callSdkTool, waitForStatus } from './testHelpers.js';
 
 const PROJECT_ID = 'test-auto-advance-app';
 
@@ -46,28 +50,21 @@ function resultSuccess(sessionId: string) {
   } as any;
 }
 
-async function currentLoopId(): Promise<string> {
-  const loopId = (await loadState(PROJECT_ID))?.currentLoopId;
-  if (!loopId) throw new Error('test setup error: no active loop');
-  return loopId;
-}
-
-const planningFn: QueryFn = async function* () {
+const planningFn: QueryFn = async function* ({ options }) {
   runs.push('PLANNING');
-  const loopId = await currentLoopId();
-  await fs.mkdir(paths.planDir(PROJECT_ID, loopId), { recursive: true });
-  await fs.writeFile(
-    paths.planMdPath(PROJECT_ID, loopId),
-    writeFrontmatterDoc({ loopId, summary: 'auto plan' }, '# Plan\n\nDo the thing.'),
-    'utf8',
-  );
+  const submission = planSubmissionSchema.parse({
+    markdown: '# Plan\n\nDo the thing.',
+    summary: 'auto plan',
+    risks: [],
+    openQuestions: [],
+  });
+  await callSdkTool(options!.mcpServers!.submissions as any, SUBMIT_PLAN_TOOL, submission);
   yield resultSuccess('fake-planning');
 };
 
 const agentDesignFn: QueryFn = async function* ({ options }) {
   runs.push('AGENT_DESIGN');
   resumedWith.push(options?.resume);
-  const loopId = await currentLoopId();
   const agent = {
     name: 'auto-agent',
     description: 'Does the thing automatically.',
@@ -75,20 +72,10 @@ const agentDesignFn: QueryFn = async function* ({ options }) {
     tools: ['Read'],
     rationale: 'Minimal team.',
   };
-  await fs.mkdir(paths.agentTeamDir(PROJECT_ID, loopId), { recursive: true });
-  await fs.writeFile(paths.agentTeamMdPath(PROJECT_ID, loopId, agent.name), renderSubagentFile(agent), 'utf8');
-  await fs.writeFile(
-    paths.agentTeamManifestPath(PROJECT_ID, loopId),
-    JSON.stringify(
-      agentTeamManifestSchema.parse({
-        orchestrationNotes: '',
-        agents: [{ name: agent.name, description: agent.description, tools: agent.tools, rationale: agent.rationale }],
-      }),
-      null,
-      2,
-    ),
-    'utf8',
-  );
+  await callSdkTool(options!.mcpServers!.submissions as any, SUBMIT_AGENT_TEAM_TOOL, {
+    orchestrationNotes: '',
+    agents: [agent],
+  });
   yield resultSuccess('fake-agent-design');
 };
 
@@ -97,25 +84,21 @@ const implementationResumedWith: Array<string | undefined> = [];
 const implementationFn: QueryFn = async function* ({ options }) {
   runs.push('IMPLEMENTATION');
   implementationResumedWith.push(options?.resume);
-  const loopId = await currentLoopId();
-  await fs.mkdir(paths.implementationDir(PROJECT_ID, loopId), { recursive: true });
-  await fs.writeFile(
-    paths.implementationCompletionPath(PROJECT_ID, loopId),
-    JSON.stringify({ summary: 'Did the thing.', knownIssues: [], filesTouched: [] }, null, 2),
-    'utf8',
-  );
+  const completion = implementationCompletionSchema.parse({
+    summary: 'Did the thing.',
+    knownIssues: [],
+    filesTouched: [],
+  });
+  await callSdkTool(options!.mcpServers!.submissions as any, MARK_IMPLEMENTATION_COMPLETE_TOOL, completion);
   yield resultSuccess('fake-implementation');
 };
 
-const bugfixFn: QueryFn = async function* () {
+const bugfixFn: QueryFn = async function* ({ options }) {
   runs.push('BUGFIX');
-  const loopId = await currentLoopId();
-  await fs.mkdir(paths.bugfixDir(PROJECT_ID, loopId), { recursive: true });
-  await fs.writeFile(
-    paths.bugfixReportPath(PROJECT_ID, loopId),
-    writeFrontmatterDoc({ loopId }, 'Nothing to fix.'),
-    'utf8',
-  );
+  await callSdkTool(options!.mcpServers!.submissions as any, SUBMIT_LEARNINGS_TOOL, {
+    fixesSummary: 'Nothing to fix.',
+    learnings: [],
+  });
   yield resultSuccess('fake-bugfix');
 };
 

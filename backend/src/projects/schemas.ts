@@ -330,6 +330,29 @@ export const scheduledTaskSchema = z.object({
 });
 export type ScheduledTask = z.infer<typeof scheduledTaskSchema>;
 
+/**
+ * A reactive, consent-gated suggestion offered after a stage fails via
+ * `StageSubmissionMissingError` (its submission tool never fired) while the
+ * plan's usage is high — plausibly rate-limit caused. Never auto-creates a
+ * `ScheduledTask`; a human must explicitly accept it via
+ * `POST /:id/schedule/retry-suggestion/accept`. At most one pending per
+ * project, stored at `schedule/retry-suggestion.json`, mirroring
+ * `ScheduledTask`'s "creating a new one silently replaces any prior one"
+ * shape.
+ */
+export const retryScheduleSuggestionSchema = z.object({
+  id: z.string(),
+  loopId: z.string(),
+  stage: stageSchema,
+  createdAt: z.string(),
+  trigger: scheduleTriggerSchema,
+  window: z.enum(['five_hour', 'seven_day']),
+  utilizationPct: z.number(),
+  resetsAt: z.string().nullable(),
+  reason: z.string(),
+});
+export type RetryScheduleSuggestion = z.infer<typeof retryScheduleSuggestionSchema>;
+
 /** Overwritten on every fire attempt (success or failure) — like `retention/log.json`. */
 export const scheduleRunLogSchema = z.object({
   at: z.string(),

@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, STAGES, type Stage } from '../api/client';
+import { api, PipelineApiError, STAGES, type ReviewInput, type Stage } from '../api/client';
 import { MarkdownViewer } from '../components/MarkdownViewer';
 import { DiffViewer } from '../components/DiffViewer';
 import { AgentTeamEditor } from '../components/AgentTeamEditor';
+import { UsageWarningBanner } from '../components/UsageWarningBanner';
 
 const REWIND_SOURCE: Partial<Record<Stage, Stage>> = {
   PLAN_REVIEW: 'PLANNING',
@@ -61,19 +62,34 @@ function ReviewActions({
     void queryClient.invalidateQueries({ queryKey: ['projects'] });
   };
 
-  const approve = useMutation({
-    mutationFn: () =>
-      canEditContent && editedContent !== undefined
-        ? api.review(projectId, { status: 'edited', editedContent })
-        : api.review(projectId, { status: 'approved' }),
+  // Both decisions post through the same gated route (`POST /:id/stage/review`),
+  // so approve/reject share one mutation — that keeps the 409 high-usage
+  // handling (which needs to resubmit the exact same body with
+  // acknowledgeRisks: true) in one place instead of two.
+  const [lastInput, setLastInput] = useState<ReviewInput | null>(null);
+  const submitReview = useMutation({
+    mutationFn: (input: ReviewInput) => api.review(projectId, input),
     onSuccess: invalidate,
   });
+  const runReview = (input: ReviewInput) => {
+    setLastInput(input);
+    submitReview.mutate(input);
+  };
 
-  const reject = useMutation({
-    mutationFn: () =>
-      api.review(projectId, { status: 'rejected', notes: notes || undefined, rewindTo: rewindTo || undefined }),
-    onSuccess: invalidate,
-  });
+  const approve = {
+    isPending: submitReview.isPending,
+    mutate: () =>
+      runReview(
+        canEditContent && editedContent !== undefined
+          ? { status: 'edited', editedContent }
+          : { status: 'approved' },
+      ),
+  };
+
+  const reject = {
+    isPending: submitReview.isPending,
+    mutate: () => runReview({ status: 'rejected', notes: notes || undefined, rewindTo: rewindTo || undefined }),
+  };
 
   return (
     <div className="card" style={{ marginTop: 'var(--space-5)', borderColor: 'var(--border-accent)' }}>
@@ -115,10 +131,22 @@ function ReviewActions({
         </button>
       </div>
 
-      {(approve.isError || reject.isError) && (
-        <p className="callout-error" style={{ marginTop: 'var(--space-3)' }}>
-          {((approve.error ?? reject.error) as Error).message}
-        </p>
+      {submitReview.isError && submitReview.error instanceof PipelineApiError && lastInput ? (
+        <div style={{ marginTop: 'var(--space-3)' }}>
+          <UsageWarningBanner
+            message={submitReview.error.message}
+            breaches={submitReview.error.breaches}
+            pending={submitReview.isPending}
+            onProceed={() => runReview({ ...lastInput, acknowledgeRisks: true })}
+            onCancel={() => submitReview.reset()}
+          />
+        </div>
+      ) : (
+        submitReview.isError && (
+          <p className="callout-error" style={{ marginTop: 'var(--space-3)' }}>
+            {(submitReview.error as Error).message}
+          </p>
+        )
       )}
     </div>
   );

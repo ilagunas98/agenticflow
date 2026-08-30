@@ -1,11 +1,13 @@
 import fs from 'node:fs/promises';
-import { getPlanUsage } from '../claude/planUsageService.js';
+import { evaluateHighUsage, getPlanUsage } from '../claude/planUsageService.js';
 import { config } from '../config.js';
 import { eventBus } from '../events/bus.js';
 import * as paths from '../projects/paths.js';
 import { listProjects, projectExists } from '../projects/projectStore.js';
 import {
   type PipelineState,
+  type RetryScheduleSuggestion,
+  retryScheduleSuggestionSchema,
   type ScheduledTask,
   scheduledTaskSchema,
   type ScheduleRunLog,
@@ -16,7 +18,7 @@ import { shortId } from '../utils/ids.js';
 import { logger } from '../utils/logger.js';
 import { OrchestratorError } from './errors.js';
 import { loadState, pathExists } from './pipelineStore.js';
-import { canTransition, isClaudeStage } from './stateMachine.js';
+import { canTransition, isClaudeStage, type Stage } from './stateMachine.js';
 
 /**
  * The Task Scheduler: defers the *start* of the next Claude stage to a later
@@ -157,6 +159,88 @@ export async function readScheduleLastRun(projectId: string): Promise<ScheduleRu
   const p = paths.scheduleLastRunPath(projectId);
   if (!(await pathExists(p))) return undefined;
   return scheduleRunLogSchema.parse(JSON.parse(await fs.readFile(p, 'utf8')));
+}
+
+/**
+ * Reactive, consent-gated retry suggestion: called from `startStage`'s catch
+ * block (orchestrator.ts) whenever a stage fails via
+ * `StageSubmissionMissingError` — its submission tool never fired. If the
+ * plan's usage is currently high, that is consistent with a rate-limit-caused
+ * failure, so a suggestion is written for a human to explicitly accept or
+ * dismiss. Never creates a `ScheduledTask` itself — only
+ * `POST /:id/schedule/retry-suggestion/accept` does that, and only with
+ * `acknowledgeRisks: true` in the body.
+ *
+ * Inherits `USAGE_BANNER_ENABLED`'s kill switch implicitly: `getPlanUsage()`
+ * already returns `available: false` (and therefore `evaluateHighUsage`
+ * returns zero breaches) when that probe is off or absent, so no separate
+ * kill switch is needed here — same "decorative when absent" posture as the
+ * usage banner itself.
+ */
+export async function maybeSuggestScheduledRetry(
+  projectId: string,
+  loopId: string,
+  stage: Stage,
+): Promise<void> {
+  if (!config.schedulerEnabled) return;
+
+  const usage = await getPlanUsage();
+  const breaches = evaluateHighUsage(usage, config.usageHighUtilizationPct);
+  if (!breaches.length) return;
+
+  // `breaches.length` was just checked above, so `breaches[0]` is guaranteed
+  // to exist — the `!` documents that runtime invariant for TS.
+  const chosen = breaches.find((b) => b.window === 'five_hour') ?? breaches[0]!;
+  const trigger: ScheduleTrigger =
+    chosen.window === 'five_hour' ? { type: 'next_5h_reset' } : { type: 'next_weekly_reset' };
+  const windowLabel = chosen.window === 'five_hour' ? '5-hour' : '7-day';
+
+  const suggestion = retryScheduleSuggestionSchema.parse({
+    id: shortId(),
+    loopId,
+    stage,
+    createdAt: new Date().toISOString(),
+    trigger,
+    window: chosen.window,
+    utilizationPct: chosen.utilizationPct,
+    resetsAt: chosen.resetsAt,
+    reason:
+      `${stage} failed without producing its artifact, and the plan's ${windowLabel} usage window is at ` +
+      `${chosen.utilizationPct}% — consistent with a rate limit. A retry can be scheduled for the next reset, ` +
+      `but only with your explicit confirmation.`,
+  } satisfies RetryScheduleSuggestion);
+
+  await fs.mkdir(paths.scheduleDir(projectId), { recursive: true });
+  await fs.writeFile(
+    paths.retryScheduleSuggestionPath(projectId),
+    JSON.stringify(suggestion, null, 2),
+    'utf8',
+  );
+  eventBus.publish({
+    type: 'retry_suggested',
+    projectId,
+    loopId,
+    stage,
+    data: { suggestion },
+  });
+}
+
+export async function getRetryScheduleSuggestion(
+  projectId: string,
+): Promise<RetryScheduleSuggestion | undefined> {
+  const p = paths.retryScheduleSuggestionPath(projectId);
+  if (!(await pathExists(p))) return undefined;
+  return retryScheduleSuggestionSchema.parse(JSON.parse(await fs.readFile(p, 'utf8')));
+}
+
+/** Deletes the project's pending retry suggestion, if any, and reports what was cleared. */
+export async function clearRetryScheduleSuggestion(
+  projectId: string,
+): Promise<RetryScheduleSuggestion | undefined> {
+  const suggestion = await getRetryScheduleSuggestion(projectId);
+  if (!suggestion) return undefined;
+  await fs.rm(paths.retryScheduleSuggestionPath(projectId), { force: true });
+  return suggestion;
 }
 
 /**

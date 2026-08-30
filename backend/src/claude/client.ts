@@ -48,6 +48,31 @@ export class ClaudeQueryFailedError extends Error {
 }
 
 /**
+ * Thrown when a stage's run reports overall success but never called its
+ * required submission tool — e.g. a mid-run rate limit that the CLI folds
+ * into an ordinary assistant text turn rather than a failed result message.
+ * Without this check, `client.run()` resolving was wrongly treated as proof
+ * the stage produced its artifact.
+ */
+export class StageSubmissionMissingError extends Error {
+  constructor(
+    public readonly toolName: string,
+    public readonly sessionId: string,
+    public readonly costUsd?: number,
+    public readonly tokens?: TokenUsage,
+    public readonly rateLimitHint?: string,
+  ) {
+    super(
+      `Stage ended without calling its required submission tool (${toolName}); the run reported ` +
+        `success (session ${sessionId}) but never produced the stage's artifact, so it was marked ` +
+        `failed instead of reaching review.` +
+        (rateLimitHint ? ` Possible rate-limit signal in the transcript: "${rateLimitHint}"` : ''),
+    );
+    this.name = 'StageSubmissionMissingError';
+  }
+}
+
+/**
  * Thin wrapper around the Agent SDK's `query()`. Takes an injectable query
  * function so tests can substitute a canned async generator of SDKMessages
  * instead of spawning the real Claude Code subprocess.

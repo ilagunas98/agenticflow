@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type ProjectSummary } from '../api/client';
+import { api, PipelineApiError, type ProjectSummary } from '../api/client';
+import { UsageWarningBanner } from '../components/UsageWarningBanner';
 
 function statusLabel(p: ProjectSummary): { text: string; tone: 'ready' | 'busy' | 'attention' } {
   if (p.hasFailed) return { text: 'Needs attention', tone: 'attention' };
@@ -110,7 +111,8 @@ export function SubmitFeaturePage() {
   };
 
   const build = useMutation({
-    mutationFn: () => api.startLoop(projectId, { title, ideaMarkdown: body }),
+    mutationFn: (opts: { acknowledgeRisks?: boolean } = {}) =>
+      api.startLoop(projectId, { title, ideaMarkdown: body }, opts),
     onSuccess: () => {
       invalidate(projectId);
       navigate(`/projects/${projectId}`);
@@ -211,7 +213,7 @@ export function SubmitFeaturePage() {
                   type="button"
                   className="btn btn-primary"
                   disabled={!complete || busy || !selected?.canStartLoop}
-                  onClick={() => build.mutate()}
+                  onClick={() => build.mutate({})}
                   title={
                     selected?.canStartLoop
                       ? 'Start the pipeline on this feature now'
@@ -233,7 +235,17 @@ export function SubmitFeaturePage() {
                 <strong>Build it now</strong> starts a loop immediately. <strong>Queue in inbox</strong> parks it in
                 the project&apos;s ideation inbox to promote whenever you like.
               </p>
-              {error && <p className="callout-error">{(error as Error).message}</p>}
+              {build.isError && build.error instanceof PipelineApiError ? (
+                <UsageWarningBanner
+                  message={build.error.message}
+                  breaches={build.error.breaches}
+                  pending={build.isPending}
+                  onProceed={() => build.mutate({ acknowledgeRisks: true })}
+                  onCancel={() => build.reset()}
+                />
+              ) : (
+                error && <p className="callout-error">{(error as Error).message}</p>
+              )}
             </div>
           </div>
         </>

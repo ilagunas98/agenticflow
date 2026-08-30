@@ -74,6 +74,44 @@ export function evaluateLowCostWindow(
   return { lowCost, fiveHour: { utilization, resetsAt, minutesToReset } };
 }
 
+export interface HighUsageBreach {
+  window: 'five_hour' | 'seven_day';
+  utilizationPct: number;
+  resetsAt: string | null;
+}
+
+/**
+ * The reciprocal of `evaluateLowCostWindow`: is the plan's usage high enough
+ * right now that a stage failure which never reached its submission tool
+ * (`StageSubmissionMissingError`) is plausibly rate-limit caused? Pure and
+ * shared verbatim by the scheduler's post-failure suggestion (Part B) and the
+ * route-layer proactive check (Part C) — the threshold logic must never fork
+ * between the two call sites.
+ *
+ * `usage.available === false` (probe off, absent, or answered "no rate limits
+ * apply") always yields zero breaches — unknown is never treated as a breach,
+ * matching `evaluateLowCostWindow`'s same posture.
+ */
+export function evaluateHighUsage(usage: PlanUsage, thresholdPct: number): HighUsageBreach[] {
+  if (!usage.available) return [];
+  const breaches: HighUsageBreach[] = [];
+  if (usage.fiveHour?.utilization != null && usage.fiveHour.utilization >= thresholdPct) {
+    breaches.push({
+      window: 'five_hour',
+      utilizationPct: usage.fiveHour.utilization,
+      resetsAt: usage.fiveHour.resetsAt,
+    });
+  }
+  if (usage.sevenDay?.utilization != null && usage.sevenDay.utilization >= thresholdPct) {
+    breaches.push({
+      window: 'seven_day',
+      utilizationPct: usage.sevenDay.utilization,
+      resetsAt: usage.sevenDay.resetsAt,
+    });
+  }
+  return breaches;
+}
+
 let registered: UsageProbe | undefined;
 
 export function registerUsageProbe(probe: UsageProbe): void {

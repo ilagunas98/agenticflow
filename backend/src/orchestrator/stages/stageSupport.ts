@@ -67,3 +67,21 @@ export function publishCost(
 export function runSuffix(result: { numTurns: number; costUsd: number }, resumed: boolean): string {
   return `after ${result.numTurns} turn(s), $${result.costUsd.toFixed(4)}${resumed ? ' (resumed session)' : ''}.`;
 }
+
+const RATE_LIMIT_HINT_PATTERN = /session limit|rate.?limit|usage limit|resets?\s+(?:at|in)?\s*\d/i;
+
+/**
+ * Best-effort, non-authoritative: scans assistant text for rate-limit-shaped
+ * language purely to decorate a `StageSubmissionMissingError` message. Never
+ * gates behavior anywhere — anything that needs an authoritative usage signal
+ * uses the usage-probe percentage instead.
+ */
+export function detectRateLimitHint(messages: SDKMessage[]): string | undefined {
+  for (const message of messages) {
+    if (message.type !== 'assistant') continue;
+    for (const block of message.message.content) {
+      if (block.type === 'text' && RATE_LIMIT_HINT_PATTERN.test(block.text)) return block.text.trim();
+    }
+  }
+  return undefined;
+}

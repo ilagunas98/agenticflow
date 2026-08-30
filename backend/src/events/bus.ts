@@ -29,6 +29,11 @@ export type PipelineEventType =
   | 'schedule_cancelled'
   // Payload: `{ ok: boolean, taskId, loopId, stage, trigger, error? }`.
   | 'schedule_fired'
+  // Published after a stage fails via StageSubmissionMissingError while the
+  // plan's usage is high (orchestrator/scheduler.ts's
+  // maybeSuggestScheduledRetry) — a consent-gated suggestion, never an
+  // auto-created ScheduledTask. Payload: `{ suggestion: RetryScheduleSuggestion }`.
+  | 'retry_suggested'
   // Terminal for this projectId. Published immediately BEFORE the directory is
   // removed, while subscribers are still attached, so open tabs can close their
   // own EventSource; the bus then drops every listener for the id.

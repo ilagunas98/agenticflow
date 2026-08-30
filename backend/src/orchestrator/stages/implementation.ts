@@ -1,17 +1,18 @@
 import fs from 'node:fs/promises';
-import { claudeClient, type ClaudeClient } from '../../claude/client.js';
+import { claudeClient, StageSubmissionMissingError, type ClaudeClient } from '../../claude/client.js';
 import { assembleImplementationContext } from '../../claude/contextAssembly.js';
 import { recordSession } from '../../claude/sessionIndex.js';
 import {
   buildImplementationCompletionServer,
   MARK_IMPLEMENTATION_COMPLETE_MCP_NAME,
+  MARK_IMPLEMENTATION_COMPLETE_TOOL,
 } from '../../claude/tools/submissionTools.js';
 import { currentSha, diffSince, diffStatSince } from '../../git/gitClient.js';
 import * as paths from '../../projects/paths.js';
 import { getProject } from '../../projects/projectStore.js';
 import { logger } from '../../utils/logger.js';
 import type { StageHandler, StageRunContext, StageRunResult } from '../orchestrator.js';
-import { publishCost, resumeOptions, runSuffix, streamToEventBus } from './stageSupport.js';
+import { detectRateLimitHint, publishCost, resumeOptions, runSuffix, streamToEventBus } from './stageSupport.js';
 
 const IMPLEMENTATION_TOOLS = ['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob', 'Agent'];
 
@@ -74,7 +75,7 @@ export class ImplementationStageHandler implements StageHandler {
         // since nobody is watching this stage in real time.
         permissionMode: 'bypassPermissions',
         allowDangerouslySkipPermissions: true,
-        mcpServers: { submissions: submissionsServer },
+        mcpServers: { submissions: submissionsServer.server },
         // Only project-scoped settings. Omitting this loads the *operator's*
         // ~/.claude settings into every run, which makes a stage's prompt depend
         // on which machine the server happens to run on and silently invalidates
@@ -98,6 +99,16 @@ export class ImplementationStageHandler implements StageHandler {
     // when Bug Fix has to truncate the diff body to fit its prompt budget.
     const diffStat = await diffStatSince(cwd, preStageSha, ['.claude/agents']);
     await fs.writeFile(paths.implementationChangesStatPath(ctx.projectId, ctx.loopId), diffStat, 'utf8');
+
+    if (!submissionsServer.wasSubmitted()) {
+      throw new StageSubmissionMissingError(
+        MARK_IMPLEMENTATION_COMPLETE_TOOL,
+        result.sessionId,
+        result.costUsd,
+        result.tokens,
+        detectRateLimitHint(result.messages),
+      );
+    }
 
     publishCost(ctx, result);
     logger.info(
