@@ -1,7 +1,14 @@
 import { useState } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, PipelineApiError, STAGES, type ReviewInput, type Stage } from '../api/client';
+import {
+  api,
+  PipelineApiError,
+  STAGES,
+  type ReviewInput,
+  type ScheduleTrigger,
+  type Stage,
+} from '../api/client';
 import { MarkdownViewer } from '../components/MarkdownViewer';
 import { DiffViewer } from '../components/DiffViewer';
 import { AgentTeamEditor } from '../components/AgentTeamEditor';
@@ -35,6 +42,102 @@ function rewindOptions(gate: Stage): Stage[] {
   return STAGES.slice(0, sourceIndex).filter((s) => ['PLANNING', 'AGENT_DESIGN', 'IMPLEMENTATION', 'BUGFIX'].includes(s));
 }
 
+type ScheduleMode = 'now' | 'next_5h_reset' | 'next_weekly_reset' | 'at';
+
+const SCHEDULE_MODES: Array<{ mode: ScheduleMode; label: string }> = [
+  { mode: 'now', label: 'Now' },
+  { mode: 'next_5h_reset', label: 'At the next 5-hour usage reset' },
+  { mode: 'next_weekly_reset', label: 'At the next weekly usage reset' },
+  { mode: 'at', label: 'At a specific time' },
+];
+
+/**
+ * The picker's state as the API's `ScheduleTrigger`, or `undefined` for "Now" —
+ * which is what makes `applyReview` take its auto-advance branch instead of
+ * creating a scheduled task.
+ */
+function toScheduleTrigger(mode: ScheduleMode, runAtLocal: string): ScheduleTrigger | undefined {
+  if (mode === 'now') return undefined;
+  if (mode !== 'at') return { type: mode };
+  const ms = Date.parse(runAtLocal);
+  return Number.isNaN(ms) ? undefined : { type: 'at', runAt: new Date(ms).toISOString() };
+}
+
+/**
+ * `at` needs a real, future timestamp before we let the decision through:
+ * `scheduleTriggerSchema` types `runAt` as a bare `z.string()` and never
+ * validates it, so an empty or past value would be accepted and stored as a
+ * task that either never fires sensibly or fires on the very next tick.
+ */
+function scheduleIsReady(mode: ScheduleMode, runAtLocal: string): boolean {
+  if (mode !== 'at') return true;
+  const ms = Date.parse(runAtLocal);
+  return !Number.isNaN(ms) && ms > Date.now();
+}
+
+function describeStart(mode: ScheduleMode, runAtLocal: string): string {
+  switch (mode) {
+    case 'next_5h_reset':
+      return 'at the next 5-hour usage reset';
+    case 'next_weekly_reset':
+      return 'at the next weekly usage reset';
+    case 'at': {
+      const ms = Date.parse(runAtLocal);
+      return Number.isNaN(ms) ? 'at the time you pick' : `at ${new Date(ms).toLocaleString()}`;
+    }
+    default:
+      return 'immediately';
+  }
+}
+
+/**
+ * One selector shared by both decisions rather than one per button: the button
+ * you press already says which decision you meant, and two copies of this state
+ * could disagree. Mirrors how `notes`/`rewindTo` are held once here too.
+ */
+function ScheduleChoice({
+  mode,
+  runAtLocal,
+  onMode,
+  onRunAt,
+  disabled,
+}: {
+  mode: ScheduleMode;
+  runAtLocal: string;
+  onMode: (mode: ScheduleMode) => void;
+  onRunAt: (value: string) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="field" style={{ marginBottom: 'var(--space-3)' }}>
+      <span className="field-label">When to start the next stage (applies to approve and reject alike)</span>
+      <div className="stack" style={{ gap: 4 }}>
+        {SCHEDULE_MODES.map(({ mode: m, label }) => (
+          <label key={m} className="checkbox-pill" style={{ alignSelf: 'flex-start' }}>
+            <input
+              type="radio"
+              name="schedule-mode"
+              checked={mode === m}
+              onChange={() => onMode(m)}
+              disabled={disabled}
+            />
+            {label}
+          </label>
+        ))}
+      </div>
+      {mode === 'at' && (
+        <input
+          type="datetime-local"
+          value={runAtLocal}
+          onChange={(e) => onRunAt(e.target.value)}
+          disabled={disabled}
+          style={{ marginTop: 6, maxWidth: 260 }}
+        />
+      )}
+    </div>
+  );
+}
+
 function ReviewActions({
   projectId,
   gate,
@@ -49,6 +152,8 @@ function ReviewActions({
   const queryClient = useQueryClient();
   const [notes, setNotes] = useState('');
   const [rewindTo, setRewindTo] = useState<Stage | ''>('');
+  const [scheduleMode, setScheduleMode] = useState<ScheduleMode>('now');
+  const [runAtLocal, setRunAtLocal] = useState('');
   const options = rewindOptions(gate);
 
   // Already in cache from the page's own state query — this is a read, not a refetch.
@@ -57,9 +162,15 @@ function ReviewActions({
   const approvesInto = APPROVES_INTO[gate];
   const redoes = rewindTo || REWIND_SOURCE[gate];
 
+  const schedule = toScheduleTrigger(scheduleMode, runAtLocal);
+  const scheduleReady = scheduleIsReady(scheduleMode, runAtLocal);
+  const withSchedule = (input: ReviewInput): ReviewInput => (schedule ? { ...input, schedule } : input);
+
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['state', projectId] });
     void queryClient.invalidateQueries({ queryKey: ['projects'] });
+    // A decision may have just armed (or replaced) this project's one task.
+    void queryClient.invalidateQueries({ queryKey: ['schedule', projectId] });
   };
 
   // Both decisions post through the same gated route (`POST /:id/stage/review`),
@@ -80,15 +191,20 @@ function ReviewActions({
     isPending: submitReview.isPending,
     mutate: () =>
       runReview(
-        canEditContent && editedContent !== undefined
-          ? { status: 'edited', editedContent }
-          : { status: 'approved' },
+        withSchedule(
+          canEditContent && editedContent !== undefined
+            ? { status: 'edited', editedContent }
+            : { status: 'approved' },
+        ),
       ),
   };
 
   const reject = {
     isPending: submitReview.isPending,
-    mutate: () => runReview({ status: 'rejected', notes: notes || undefined, rewindTo: rewindTo || undefined }),
+    mutate: () =>
+      runReview(
+        withSchedule({ status: 'rejected', notes: notes || undefined, rewindTo: rewindTo || undefined }),
+      ),
   };
 
   return (
@@ -98,13 +214,35 @@ function ReviewActions({
       </div>
       {/* With auto-advance on, a decision here is also the "go" for the next
           stage — say so before they click, not after it's already running. */}
-      {autoAdvance && (
+      {schedule ? (
         <p className="callout-info" style={{ marginBottom: 'var(--space-3)' }}>
-          Auto-advance is on: approving starts <strong>{approvesInto ? humanize(approvesInto) : 'the next stage'}</strong>{' '}
-          immediately, and rejecting re-runs <strong>{redoes ? humanize(redoes) : 'this stage'}</strong> with your notes.
+          Your decision is recorded <strong>now</strong> — only the next stage's start is deferred. Approving will start{' '}
+          <strong>{approvesInto ? humanize(approvesInto) : 'the next stage'}</strong>, and rejecting will re-run{' '}
+          <strong>{redoes ? humanize(redoes) : 'this stage'}</strong>, {describeStart(scheduleMode, runAtLocal)}. This
+          happens even with auto-advance off, and replaces any task already scheduled for this project.
+        </p>
+      ) : (
+        autoAdvance && (
+          <p className="callout-info" style={{ marginBottom: 'var(--space-3)' }}>
+            Auto-advance is on: approving starts{' '}
+            <strong>{approvesInto ? humanize(approvesInto) : 'the next stage'}</strong> immediately, and rejecting
+            re-runs <strong>{redoes ? humanize(redoes) : 'this stage'}</strong> with your notes.
+          </p>
+        )
+      )}
+      <ScheduleChoice
+        mode={scheduleMode}
+        runAtLocal={runAtLocal}
+        onMode={setScheduleMode}
+        onRunAt={setRunAtLocal}
+        disabled={approve.isPending || reject.isPending}
+      />
+      {!scheduleReady && (
+        <p className="callout-warn" style={{ marginBottom: 'var(--space-3)' }}>
+          Pick a time in the future to schedule this decision.
         </p>
       )}
-      <button type="button" className="btn btn-primary" onClick={() => approve.mutate()} disabled={approve.isPending || reject.isPending}>
+      <button type="button" className="btn btn-primary" onClick={() => approve.mutate()} disabled={approve.isPending || reject.isPending || !scheduleReady}>
         {canEditContent && editedContent !== undefined ? 'Save edits & approve' : '✓ Approve'}
       </button>
 
@@ -126,7 +264,7 @@ function ReviewActions({
             </select>
           </label>
         )}
-        <button type="button" className="btn btn-danger" onClick={() => reject.mutate()} disabled={approve.isPending || reject.isPending} style={{ alignSelf: 'flex-start' }}>
+        <button type="button" className="btn btn-danger" onClick={() => reject.mutate()} disabled={approve.isPending || reject.isPending || !scheduleReady} style={{ alignSelf: 'flex-start' }}>
           ✕ Reject
         </button>
       </div>
@@ -138,6 +276,7 @@ function ReviewActions({
             breaches={submitReview.error.breaches}
             pending={submitReview.isPending}
             onProceed={() => runReview({ ...lastInput, acknowledgeRisks: true })}
+            onSchedule={() => runReview({ ...lastInput, schedule: { type: 'next_5h_reset' } })}
             onCancel={() => submitReview.reset()}
           />
         </div>

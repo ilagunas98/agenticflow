@@ -19,17 +19,24 @@ function formatWindow(window: HighUsageBreach['window']): string {
  * unattended Claude work at high usage): "Proceed anyway" stays disabled
  * until the operator explicitly checks the risk-acknowledgement box, rather
  * than being a single accidental click away.
+ *
+ * `onSchedule` (optional) surfaces the third option the 409's own message
+ * names — deferring instead of proceeding. It is deliberately NOT gated on the
+ * acknowledgement checkbox: that box exists to slow down spending now, and
+ * scheduling is the cautious branch, not the risky one.
  */
 export function UsageWarningBanner({
   message,
   breaches,
   onProceed,
+  onSchedule,
   onCancel,
   pending,
 }: {
   message: string;
   breaches: HighUsageBreach[];
   onProceed: () => void;
+  onSchedule?: () => void;
   onCancel?: () => void;
   pending?: boolean;
 }) {
@@ -61,6 +68,11 @@ export function UsageWarningBanner({
         >
           {pending ? 'Proceeding…' : 'Proceed anyway'}
         </button>
+        {onSchedule && (
+          <button type="button" className="btn btn-sm" onClick={onSchedule} disabled={pending}>
+            Schedule for next reset
+          </button>
+        )}
         {onCancel && (
           <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel} disabled={pending}>
             Cancel
