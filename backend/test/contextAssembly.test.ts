@@ -128,6 +128,33 @@ describe('context assembly: claude/contextAssembly.ts', () => {
     });
   });
 
+  /**
+   * loop-0005's Implementation stage launched Part A and Part B as *background*
+   * agents, announced it would wait for their notifications, and ended its
+   * turn. A stage is one non-interactive query(), so the run ended there: both
+   * subagents were killed mid-exploration having written nothing, the
+   * submission tool was never called, and $0.97 bought an empty diff. The
+   * prompt had said only "delegate via the Agent tool", which does not
+   * distinguish awaiting a result from parking on a notification.
+   */
+  describe('single-turn delegation', () => {
+    it('tells both writing stages that ending a turn ends the run', async () => {
+      const implementation = await assembleImplementationContext(project, LOOP);
+      const bugfix = await assembleBugfixContext(project, LOOP);
+
+      for (const prompt of [implementation.systemPromptAppend, bugfix.systemPrompt.join('')]) {
+        expect(prompt).toContain('You get exactly one turn');
+        expect(prompt).toContain('Never launch a background or async agent');
+        expect(prompt).toContain('never end your turn to wait for a notification');
+      }
+    });
+
+    it('keeps it in the cacheable half for Bug Fix, since it never varies', async () => {
+      const { systemPrompt } = await assembleBugfixContext(project, LOOP);
+      expect(staticPrefix(systemPrompt)).toContain('You get exactly one turn');
+    });
+  });
+
   describe('bounded artifacts', () => {
     it('truncates an oversized diff and says so, so the model knows it is partial', async () => {
       const huge = `diff --git a/x b/x\n${'+line of noise\n'.repeat(4000)}`;
