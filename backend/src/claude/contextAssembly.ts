@@ -59,6 +59,30 @@ const REPO_MAP_INSTRUCTION =
   'use Read/Grep/Glob only to verify a specific claim it makes or to fill a gap it leaves, naming the file ' +
   'you need rather than re-surveying the tree. Do not enumerate the repository from scratch.';
 
+/**
+ * Told to the two stages that end by calling a submission tool and may delegate
+ * (Implementation and Bug Fix). Both run as a *single* non-interactive
+ * `query()`: nothing sends a follow-up turn, so ending a turn to wait on
+ * something is the same as ending the run.
+ *
+ * loop-0005's Implementation stage did exactly that. It launched Part A and
+ * Part B as **background** agents, said "I'll wait for the notifications from
+ * both agents before proceeding to Part C", and ended its turn. The run
+ * finished, both subagents were killed mid-exploration before either had
+ * written a byte, and `mark_implementation_complete` was never called — $0.97
+ * for an empty diff. The prompt only said to "delegate via the Agent tool",
+ * which does not distinguish waiting for a result from parking on a
+ * notification, so this spells out the difference.
+ */
+const SINGLE_TURN_INSTRUCTION =
+  'You get exactly one turn, and nothing will wake you up: this stage is a single non-interactive run with ' +
+  'no human and no follow-up message. Delegate to a subagent only in a way that returns its result to you ' +
+  'within this turn, and wait for that result before moving on. Never launch a background or async agent, ' +
+  'and never end your turn to wait for a notification, a poll, or another process — the run ends with your ' +
+  'turn, any work still in flight is killed, and the stage is recorded as failed however much it cost. If ' +
+  'you cannot finish everything, do what you can and report the rest as known issues in your submission ' +
+  'tool call, which is the only thing that ends this stage successfully.';
+
 function repoMapSection(map: string | undefined): string | undefined {
   if (!map) return undefined;
   return `## Repository map\n\n${map}`;
@@ -240,6 +264,8 @@ export async function assembleImplementationContext(
       'their described role fits, rather than doing everything in the main thread yourself. When ' +
       'implementation is complete, call the `mark_implementation_complete` tool exactly once — that is the ' +
       'only way to end this stage.\n\n' +
+      SINGLE_TURN_INSTRUCTION +
+      '\n\n' +
       REPO_MAP_INSTRUCTION,
     projectSection(project),
     repoMapSection(repoMap),
@@ -268,6 +294,8 @@ const BUGFIX_STATIC =
   'remembering for future loops of this project. You have full read/write/bash access to the repository. ' +
   'When you are done, call the `submit_learnings` tool exactly once — that is the only way to end this ' +
   'stage.\n\n' +
+  SINGLE_TURN_INSTRUCTION +
+  '\n\n' +
   REPO_MAP_INSTRUCTION;
 
 /**
