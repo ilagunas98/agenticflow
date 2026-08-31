@@ -124,10 +124,21 @@ export function SchedulePanel({
                 {task.resume ? ' · resumes the recorded session' : ''}
               </div>
 
-              {/* fallbackAt is the actual guarantee; usageHint is decoration.
-                  Showing the hint alone would imply the (experimental, possibly
-                  absent) usage probe is what makes the task fire. */}
-              {task.fallbackAt && (
+              {/* dueAt is the answer: one fixed instant, resolved when the task
+                  was created and never recomputed. "At the next weekly reset"
+                  names a rule; this names the time, which is what someone
+                  deciding whether to wait actually needs. */}
+              {task.dueAt && (
+                <div className="mono muted" style={{ fontSize: '0.78rem' }}>
+                  Starts {new Date(task.dueAt).toLocaleString()} ({untilText(task.dueAt)})
+                  {task.createdWhileConstrained ? ', or earlier if the usage window recovers first' : ''}.
+                </div>
+              )}
+              {/* Only worth showing when it is not simply dueAt again — for a
+                  reset trigger whose probe reading was unavailable at creation,
+                  fallbackAt IS dueAt, and printing it twice reads as two
+                  different deadlines. */}
+              {task.fallbackAt && task.fallbackAt !== task.dueAt && (
                 <div className="mono muted" style={{ fontSize: '0.78rem' }}>
                   Fires no later than {new Date(task.fallbackAt).toLocaleString()} ({untilText(task.fallbackAt)}),
                   even if the usage probe reports nothing.

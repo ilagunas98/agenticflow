@@ -12,10 +12,15 @@ import {
   readScheduleLastRun,
 } from '../../orchestrator/scheduler.js';
 import { getProject, ProjectNotFoundError } from '../../projects/projectStore.js';
-import { scheduleTriggerSchema } from '../../projects/schemas.js';
+import { scheduleTriggerInputSchema } from '../../projects/schemas.js';
+import { formatZodIssues } from '../validation.js';
 
+// `scheduleTriggerInputSchema`, never the bare persisted `scheduleTriggerSchema`:
+// this is a creation boundary, so an unparseable or already-past `runAt` must
+// be refused here rather than persisted as a task that can never fire (or one
+// that fires on the very next tick).
 const postScheduleBody = z.object({
-  trigger: scheduleTriggerSchema,
+  trigger: scheduleTriggerInputSchema,
   resume: z.boolean().optional(),
 });
 
@@ -89,7 +94,11 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/:id/schedule', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const body = postScheduleBody.parse(request.body);
+    // safeParse, not parse: a ZodError escaping the handler is a Fastify 500,
+    // and a bad trigger is a client error.
+    const parsed = postScheduleBody.safeParse(request.body);
+    if (!parsed.success) throw app.httpErrors.badRequest(formatZodIssues(parsed.error));
+    const body = parsed.data;
     await requireProject(app, id);
 
     const state = await loadState(id);

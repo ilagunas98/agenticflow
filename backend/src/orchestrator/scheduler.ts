@@ -75,6 +75,78 @@ async function writeScheduleLastRun(projectId: string, log: ScheduleRunLog): Pro
   await fs.writeFile(paths.scheduleLastRunPath(projectId), JSON.stringify(log, null, 2), 'utf8');
 }
 
+type WindowName = 'five_hour' | 'seven_day';
+
+function windowFor(trigger: ScheduleTrigger): WindowName | undefined {
+  if (trigger.type === 'next_5h_reset') return 'five_hour';
+  if (trigger.type === 'next_weekly_reset') return 'seven_day';
+  return undefined;
+}
+
+function parseInstant(value: string | null | undefined): number | undefined {
+  if (!value) return undefined;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? undefined : ms;
+}
+
+/**
+ * Resolves a trigger to the single absolute instant the task will fire on,
+ * ONCE, at creation. This is the whole fix for the moving-boundary bug: the
+ * probe is consulted here and never again, so nothing the scheduler compares
+ * against can move underneath it afterwards.
+ *
+ * `at` needs no probe. For the two reset triggers the window's current
+ * `resets_at` is the real answer, clamped by `fallbackAt` so the fail-open
+ * deadline stays an upper bound rather than a separate branch; with no probe
+ * (every test environment, `dev:stub`, or an SDK that renamed the usage API)
+ * `fallbackAt` simply *is* the deadline, which is exactly the fail-open
+ * guarantee it always was.
+ *
+ * `getPlanUsage()` never throws and is cached, so this adds no failure mode to
+ * `applyReview`'s post-side-effect call path — only, on a cold cache, one
+ * probe spawn's latency.
+ */
+async function resolveCreationDeadline(
+  trigger: ScheduleTrigger,
+  fallbackAt: string | undefined,
+  now: Date,
+): Promise<{ dueAt: string; createdWhileConstrained?: boolean }> {
+  if (trigger.type === 'at') return { dueAt: trigger.runAt };
+
+  const window = windowFor(trigger)!;
+  const usage = await getPlanUsage();
+  const reported = window === 'five_hour' ? usage.fiveHour?.resetsAt : usage.sevenDay?.resetsAt;
+
+  const boundary = parseInstant(reported);
+  const fallback = parseInstant(fallbackAt);
+  // One of the two always exists: `fallbackAt` is computed for exactly these
+  // two trigger types. The `now` term is belt-and-braces for a caller that
+  // somehow passes neither.
+  const dueMs = Math.min(boundary ?? Infinity, fallback ?? Infinity);
+
+  const createdWhileConstrained = evaluateHighUsage(
+    usage,
+    config.usageHighUtilizationPct,
+  ).some((b) => b.window === window);
+
+  return {
+    dueAt: new Date(Number.isFinite(dueMs) ? dueMs : now.getTime()).toISOString(),
+    createdWhileConstrained,
+  };
+}
+
+/**
+ * The deadline for a task written before `dueAt` existed. `at` keeps its own
+ * timestamp; a reset trigger falls back to `fallbackAt`, which is the only
+ * instant such a task was ever *guaranteed* to fire on anyway — the live
+ * `resets_at` comparison it used to rely on could not observe its own reset.
+ */
+function resolveDueAt(task: ScheduledTask): string | undefined {
+  if (task.dueAt) return task.dueAt;
+  if (task.trigger.type === 'at') return task.trigger.runAt;
+  return task.fallbackAt;
+}
+
 /**
  * Creates (or silently replaces) the project's one pending scheduled task,
  * targeting the stage `state` is currently sitting on. Guards mirror
@@ -84,8 +156,14 @@ async function writeScheduleLastRun(projectId: string, log: ScheduleRunLog): Pro
  * For `'at'` triggers, `fallbackAt` stays unset — there is no probe
  * dependency to guard against. For the two reset triggers, `fallbackAt` is
  * computed at creation time as `now + <window duration> +
- * SCHEDULER_FALLBACK_BUFFER_MS`, which is the deadline `isDue` treats as
- * unconditionally due regardless of what `getPlanUsage()` reports.
+ * SCHEDULER_FALLBACK_BUFFER_MS`.
+ *
+ * The deadline the task actually fires on — `dueAt` — is resolved here too,
+ * once, by `resolveCreationDeadline`, and is never recomputed afterwards.
+ * That is the point: it is the only way the scheduler's predicate can be
+ * monotone, since the live `resets_at` it used to compare against moves
+ * forward at exactly the instant it would be reached. `fallbackAt` is now the
+ * upper bound on `dueAt` rather than a separate first branch in `isDue`.
  */
 export async function createScheduledTask(
   projectId: string,
@@ -112,6 +190,12 @@ export async function createScheduledTask(
         ).toISOString()
       : undefined;
 
+  const { dueAt, createdWhileConstrained } = await resolveCreationDeadline(
+    trigger,
+    fallbackAt,
+    now,
+  );
+
   const task = scheduledTaskSchema.parse({
     id: shortId(),
     loopId: state.currentLoopId,
@@ -119,6 +203,8 @@ export async function createScheduledTask(
     trigger,
     createdAt: now.toISOString(),
     fallbackAt,
+    dueAt,
+    createdWhileConstrained,
     resumeIfAvailable: opts.resumeIfAvailable,
     resume: opts.resume,
   } satisfies ScheduledTask);
@@ -244,33 +330,75 @@ export async function clearRetryScheduleSuggestion(
 }
 
 /**
- * Pure and testable: no I/O beyond the (cached, never-throwing) usage probe
- * read for reset triggers. THE FAIL-OPEN GUARANTEE lives here — a
- * `next_5h_reset`/`next_weekly_reset` task becomes due the instant
- * `now >= task.fallbackAt`, unconditionally, before the usage probe is ever
- * consulted. That must hold even with no probe registered at all (the usage
- * API is experimental and may be renamed out from under `getPlanUsage()` —
- * see CLAUDE.md's "a scheduler that silently stops scheduling is not
- * [acceptable]" note), which is exactly what makes the fallback a real
- * guarantee rather than a best-effort nicety.
+ * Is this task due, and what made it due? The scheduler's whole correctness
+ * argument lives in this function, and it rests on one rule:
+ *
+ *   EVERY CONDITION HERE MUST BE MONOTONE — once true, it stays true.
+ *
+ * The poll loop can only ever *sample* the world every
+ * `SCHEDULER_POLL_INTERVAL_MS`, so a condition that is true for an instant and
+ * then false again is a condition it will usually miss. Both branches below
+ * are level-triggered rather than edge-triggered:
+ *
+ *  - **The deadline.** `now >= dueAt`, where `dueAt` was resolved once at
+ *    creation (`resolveCreationDeadline`) and never recomputed. This is the
+ *    fail-open guarantee *and* the normal path, now the same mechanism rather
+ *    than two: with no usage probe registered at all, `dueAt` is `fallbackAt`.
+ *
+ *    It replaces a comparison against the *live* `resets_at`, which read as
+ *    equivalent and was not — that value advances by a whole window at the
+ *    exact instant it would be reached, so the condition was true only for
+ *    however long `getPlanUsage()`'s 5-minute cache kept serving the
+ *    pre-rollover value. When a tick and a cache refresh coincided, the reset
+ *    was missed entirely and the task waited a further whole window for
+ *    `fallbackAt`. That is not hypothetical: it is what happened to
+ *    loop-0005's AGENT_DESIGN task on 2026-08-31.
+ *
+ *  - **Capacity.** The window this task waits on is no longer over
+ *    `USAGE_HIGH_UTILIZATION_PCT`. Also monotone in the sense that matters:
+ *    miss it on one tick and the next tick still sees it, because it asks
+ *    about the present rather than about an instant that has passed.
+ *
+ *    Gated on `createdWhileConstrained`, and that gate is load-bearing. A
+ *    reset trigger means "wait until I have capacity again" only when the task
+ *    was created *because* usage was high; a human who picks "at the next
+ *    weekly reset" at 2% usage is deliberately deferring, and firing that on
+ *    the next tick would be the same "defer became start now" failure the
+ *    past-`runAt` check exists to refuse.
  */
-export async function isDue(task: ScheduledTask, now: Date): Promise<boolean> {
-  if (task.trigger.type === 'at') {
-    return now >= new Date(task.trigger.runAt);
+export async function evaluateDue(
+  task: ScheduledTask,
+  now: Date,
+): Promise<{ due: boolean; reason?: 'deadline' | 'capacity'; dueAt?: string }> {
+  const dueAt = resolveDueAt(task);
+  const dueMs = parseInstant(dueAt);
+
+  if (dueMs !== undefined && now.getTime() >= dueMs) {
+    return { due: true, reason: 'deadline', dueAt };
   }
 
-  // Fail-open deadline, checked first and independent of the probe below.
-  if (task.fallbackAt && now >= new Date(task.fallbackAt)) {
-    return true;
-  }
+  const window = windowFor(task.trigger);
+  if (!window || !task.createdWhileConstrained) return { due: false, dueAt };
 
+  // The probe is advisory here and nothing depends on it answering: if it is
+  // absent or unavailable, `evaluateHighUsage` reports zero breaches, which
+  // would read as "capacity is free". So require a *positive* reading before
+  // acting on it — unknown must never be mistaken for recovered.
   const usage = await getPlanUsage();
-  const resetsAt =
-    task.trigger.type === 'next_5h_reset' ? usage.fiveHour?.resetsAt : usage.sevenDay?.resetsAt;
-  if (!resetsAt) return false;
-  const parsedResetsAt = new Date(resetsAt);
-  if (Number.isNaN(parsedResetsAt.getTime())) return false;
-  return now >= parsedResetsAt;
+  if (!usage.available) return { due: false, dueAt };
+  const utilization =
+    window === 'five_hour' ? usage.fiveHour?.utilization : usage.sevenDay?.utilization;
+  if (utilization == null) return { due: false, dueAt };
+
+  const stillConstrained = evaluateHighUsage(usage, config.usageHighUtilizationPct).some(
+    (b) => b.window === window,
+  );
+  return stillConstrained ? { due: false, dueAt } : { due: true, reason: 'capacity', dueAt };
+}
+
+/** Thin predicate over `evaluateDue`, kept because most callers only need the boolean. */
+export async function isDue(task: ScheduledTask, now: Date): Promise<boolean> {
+  return (await evaluateDue(task, now)).due;
 }
 
 /**
@@ -285,7 +413,27 @@ export async function isDue(task: ScheduledTask, now: Date): Promise<boolean> {
  * retried forever — there is no automatic retry, matching the posture of a
  * failed `scheduleAutoAdvance` (the stage is left `pending` for a human).
  */
-async function runDueTask(projectId: string, task: ScheduledTask): Promise<void> {
+/** Writes `schedule/last-run.json` and publishes it, in that order — three
+ * outcomes (fired, too overdue, failed to start) all record themselves the
+ * same way, so a failed automatic run is visible even to nobody watching the
+ * stream. */
+async function recordRun(projectId: string, log: ScheduleRunLog): Promise<void> {
+  await writeScheduleLastRun(projectId, log);
+  eventBus.publish({
+    type: 'schedule_fired',
+    projectId,
+    loopId: log.loopId,
+    stage: log.stage,
+    data: log,
+  });
+}
+
+async function runDueTask(
+  projectId: string,
+  task: ScheduledTask,
+  due: { reason?: 'deadline' | 'capacity'; dueAt?: string },
+  now: Date,
+): Promise<void> {
   const state = await loadState(projectId);
   const stillValid =
     state !== null &&
@@ -294,6 +442,40 @@ async function runDueTask(projectId: string, task: ScheduledTask): Promise<void>
     canTransition(state.currentStatus, 'start');
 
   await fs.rm(paths.scheduledTaskPath(projectId), { force: true });
+
+  // Catching up is the poll loop's job — a task due while the process was
+  // restarting fires seconds late on the next tick, and should. But a task due
+  // *days* ago means the machine was off or the app was down that whole time,
+  // and a paid Claude stage starting as a side effect of booting is a decision
+  // a human should get to make. Measured from `dueAt`, so it only ever applies
+  // to the deadline path; the capacity signal is about the present and has no
+  // "overdue since" instant to measure from.
+  const dueMs = due.reason === 'deadline' ? parseInstant(due.dueAt) : undefined;
+  const overdueMs = dueMs === undefined ? 0 : now.getTime() - dueMs;
+  if (stillValid && overdueMs > config.schedulerMaxOverdueMs) {
+    const message =
+      `Task was due ${Math.round(overdueMs / 3600_000)}h ago (at ${due.dueAt}), beyond the ` +
+      `${Math.round(config.schedulerMaxOverdueMs / 3600_000)}h automatic-start limit. ` +
+      'Start the stage manually if it is still what you want.';
+    await recordRun(
+      projectId,
+      scheduleRunLogSchema.parse({
+        at: now.toISOString(),
+        ok: false,
+        taskId: task.id,
+        loopId: task.loopId,
+        stage: task.stage,
+        trigger: task.trigger,
+        dueReason: due.reason,
+        error: message,
+      } satisfies ScheduleRunLog),
+    );
+    logger.warn(
+      { projectId, taskId: task.id, overdueMs },
+      'scheduled task too overdue to start automatically; dropped for a human',
+    );
+    return;
+  }
 
   if (!stillValid) {
     logger.info(
@@ -324,16 +506,13 @@ async function runDueTask(projectId: string, task: ScheduledTask): Promise<void>
       loopId: task.loopId,
       stage: task.stage,
       trigger: task.trigger,
+      dueReason: due.reason,
     } satisfies ScheduleRunLog);
-    await writeScheduleLastRun(projectId, log);
-    eventBus.publish({
-      type: 'schedule_fired',
-      projectId,
-      loopId: task.loopId,
-      stage: task.stage,
-      data: log,
-    });
-    logger.info({ projectId, loopId: task.loopId, stage: task.stage }, 'scheduled task fired');
+    await recordRun(projectId, log);
+    logger.info(
+      { projectId, loopId: task.loopId, stage: task.stage, dueReason: due.reason },
+      'scheduled task fired',
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const log = scheduleRunLogSchema.parse({
@@ -343,16 +522,10 @@ async function runDueTask(projectId: string, task: ScheduledTask): Promise<void>
       loopId: task.loopId,
       stage: task.stage,
       trigger: task.trigger,
+      dueReason: due.reason,
       error: message,
     } satisfies ScheduleRunLog);
-    await writeScheduleLastRun(projectId, log);
-    eventBus.publish({
-      type: 'schedule_fired',
-      projectId,
-      loopId: task.loopId,
-      stage: task.stage,
-      data: log,
-    });
+    await recordRun(projectId, log);
     logger.warn(
       { projectId, loopId: task.loopId, stage: task.stage, err: message },
       'scheduled task failed to start (non-fatal; left pending for a human)',
@@ -376,9 +549,10 @@ export async function tickSchedulerOnce(now: Date = new Date()): Promise<void> {
 
       const task = await getScheduledTask(project.id);
       if (!task) continue;
-      if (!(await isDue(task, now))) continue;
+      const due = await evaluateDue(task, now);
+      if (!due.due) continue;
 
-      await runDueTask(project.id, task);
+      await runDueTask(project.id, task, due, now);
     } catch (err) {
       logger.warn(
         { projectId: project.id, err: err instanceof Error ? err.message : String(err) },

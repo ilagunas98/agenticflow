@@ -15,7 +15,8 @@ import {
   startStage,
 } from '../../orchestrator/orchestrator.js';
 import { LoopLifecycleError } from '../../orchestrator/loopLifecycle.js';
-import { scheduleTriggerSchema, stageSchema } from '../../projects/schemas.js';
+import { scheduleTriggerInputSchema, stageSchema } from '../../projects/schemas.js';
+import { formatZodIssues } from '../validation.js';
 
 /**
  * Either promote an existing ideation entry, or supply a fresh idea inline.
@@ -30,13 +31,13 @@ import { scheduleTriggerSchema, stageSchema } from '../../projects/schemas.js';
 const startLoopBody = z.union([
   z.object({
     ideationEntryId: z.string().min(1),
-    schedule: scheduleTriggerSchema.optional(),
+    schedule: scheduleTriggerInputSchema.optional(),
     acknowledgeRisks: z.boolean().optional(),
   }),
   z.object({
     title: z.string().min(1),
     ideaMarkdown: z.string().min(1),
-    schedule: scheduleTriggerSchema.optional(),
+    schedule: scheduleTriggerInputSchema.optional(),
     acknowledgeRisks: z.boolean().optional(),
   }),
 ]);
@@ -56,11 +57,24 @@ const reviewBody = z.object({
   rewindTo: stageSchema.optional(),
   // Defer the next stage's start instead of auto-advancing immediately.
   // See orchestrator.ts's `ApplyReviewInput.schedule`.
-  schedule: scheduleTriggerSchema.optional(),
+  schedule: scheduleTriggerInputSchema.optional(),
   // Part C's proactive usage gate — stripped out before the rest of the body
   // reaches `applyReview`, so it never leaks into `ApplyReviewInput`.
   acknowledgeRisks: z.boolean().optional(),
 });
+
+/**
+ * safeParse + 400, rather than `.parse` and a Fastify 500 for a client's own
+ * malformed body. It matters most for the `schedule` field these two bodies
+ * carry: `scheduleTriggerInputSchema` refuses an unparseable or already-past
+ * `runAt`, and that refusal is only useful if the caller is told which field
+ * was wrong and why.
+ */
+function parseBody<T extends z.ZodType>(app: FastifyInstance, schema: T, body: unknown): z.infer<T> {
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) throw app.httpErrors.badRequest(formatZodIssues(parsed.error));
+  return parsed.data;
+}
 
 function handlePipelineError(app: FastifyInstance, err: unknown): never {
   if (err instanceof OrchestratorError || err instanceof LoopLifecycleError) {
@@ -131,7 +145,7 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/:id/loops', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const { schedule, acknowledgeRisks, ...loopInput } = startLoopBody.parse(request.body);
+    const { schedule, acknowledgeRisks, ...loopInput } = parseBody(app, startLoopBody, request.body);
     // A `schedule` trigger is already the correct deferred response to high
     // usage, so it bypasses the check entirely rather than requiring a
     // redundant acknowledgeRisks alongside it.
@@ -168,7 +182,7 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/:id/stage/review', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const { acknowledgeRisks, ...reviewInput } = reviewBody.parse(request.body);
+    const { acknowledgeRisks, ...reviewInput } = parseBody(app, reviewBody, request.body);
     if (!reviewInput.schedule && (await checkHighUsage(reply, acknowledgeRisks))) return;
     try {
       return await applyReview(id, reviewInput);

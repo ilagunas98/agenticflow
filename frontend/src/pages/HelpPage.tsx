@@ -808,16 +808,28 @@ export function HelpPage() {
 
             <h3>Why a scheduled task always fires</h3>
             <p>
-              The two reset triggers lean on a usage reading that comes from an experimental API, and that reading can
-              go away without warning. So every reset-triggered task also gets a <strong>deadline</strong> when it is
-              created — the window&apos;s normal length plus a small buffer. If the usage reading is unavailable when
-              the deadline passes, the task runs anyway.
+              Whichever trigger you pick, the task is pinned to <strong>one exact start time, worked out the moment
+              you schedule it</strong> and never revised afterwards. For a reset trigger that is when the usage window
+              is currently due to roll over; the panel shows it as <em>&ldquo;starts …&rdquo;</em>. Pinning it is what
+              makes the task reliable: a start time that were re-read on every check would keep moving out of reach,
+              because the moment a window resets, the reading jumps forward to the <em>next</em> reset.
             </p>
             <p>
-              It may run somewhat later than the true reset, but it will never sit there forever waiting for a signal
-              that isn&apos;t coming. The panel shows that deadline as{' '}
-              <em>&ldquo;fires no later than …&rdquo;</em>, alongside the live usage reading when there is one. The
-              deadline is the promise; the usage reading is only a hint.
+              The reset readings come from an experimental API that can go away without warning, so the start time is
+              also capped by a plain deadline — the window&apos;s normal length plus a small buffer. With no usage
+              reading available at all, that deadline simply becomes the start time, and the task still runs. It may
+              run somewhat later than the true reset, but it will never sit there waiting for a signal that isn&apos;t
+              coming.
+            </p>
+            <p>
+              A task scheduled <em>because</em> your usage was already high can also start <strong>early</strong>, as
+              soon as that window drops back to normal. One you scheduled while usage was fine waits for its start
+              time and nothing else — you asked to defer, so it defers.
+            </p>
+            <p>
+              One limit on catching up: if the server was off when a task came due, it starts as soon as the server is
+              back. But a task more than a day overdue is <strong>dropped rather than started</strong>, and recorded as
+              a failed run. Work you queued that long ago deserves a fresh decision rather than starting on its own.
             </p>
 
             <h3>One task per project</h3>

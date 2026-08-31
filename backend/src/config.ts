@@ -143,9 +143,21 @@ const envSchema = z.object({
     .transform((v) => v === 'true'),
   SCHEDULER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(60000),
   // Added on top of a reset window's nominal duration to compute a scheduled
-  // task's fallbackAt — the unconditional "due" deadline that never depends on
-  // the experimental usage probe answering. See scheduler.ts's isDue.
+  // task's fallbackAt, which is the upper bound on the dueAt resolved at
+  // creation — so it never depends on the experimental usage probe answering:
+  // with no probe at all, dueAt simply *is* fallbackAt. See scheduler.ts's
+  // resolveCreationDeadline and evaluateDue.
   SCHEDULER_FALLBACK_BUFFER_MS: z.coerce.number().int().nonnegative().default(900000),
+  // How far past its own `dueAt` a task may still fire automatically. The poll
+  // loop catches up by design — a task due while the process was restarting
+  // fires seconds late on the next tick, which is the point. But a task due
+  // *days* ago means the machine was off or the app was down that whole time,
+  // and starting a paid Claude stage on a decision that old should be a
+  // human's call, not a side effect of booting. Past this bound the task is
+  // dropped with a recorded, published failure rather than fired. Measured
+  // from `dueAt`, so it applies only to the deadline path — the capacity
+  // signal has no "overdue since" instant to measure from.
+  SCHEDULER_MAX_OVERDUE_MS: z.coerce.number().int().positive().default(86400000),
 });
 
 const parsed = envSchema.parse(process.env);
@@ -190,6 +202,7 @@ export const config = {
   schedulerEnabled: parsed.SCHEDULER_ENABLED,
   schedulerPollIntervalMs: parsed.SCHEDULER_POLL_INTERVAL_MS,
   schedulerFallbackBufferMs: parsed.SCHEDULER_FALLBACK_BUFFER_MS,
+  schedulerMaxOverdueMs: parsed.SCHEDULER_MAX_OVERDUE_MS,
 } as const;
 
 export type AppConfig = typeof config;

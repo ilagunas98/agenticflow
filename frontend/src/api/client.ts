@@ -576,6 +576,20 @@ export interface ScheduledTask {
   trigger: ScheduleTrigger;
   createdAt: string;
   fallbackAt?: string;
+  /**
+   * The absolute instant this task fires on, resolved once when it was created
+   * and never recomputed — for a reset trigger, the usage window's `resets_at`
+   * as reported at that moment, clamped to `fallbackAt`. This is the honest
+   * thing to show a user: "at the next weekly reset" names a rule, `dueAt`
+   * names the time. Optional — tasks created before the field existed have none.
+   */
+  dueAt?: string;
+  /**
+   * Whether the window was already over the high-usage threshold when this was
+   * created. When true the task may also fire *early*, as soon as that window
+   * recovers; when false it waits for `dueAt` and nothing else.
+   */
+  createdWhileConstrained?: boolean;
   resumeIfAvailable?: boolean;
   resume?: boolean;
 }
@@ -603,6 +617,10 @@ export interface ScheduleRunLog {
   loopId: string;
   stage: Stage;
   trigger: ScheduleTrigger;
+  /** Which condition actually made it due: its recorded deadline, or the plan's
+   *  usage dropping back under the high-usage threshold. Optional — run logs
+   *  written before the field existed still parse. */
+  dueReason?: 'deadline' | 'capacity';
   error?: string;
 }
 

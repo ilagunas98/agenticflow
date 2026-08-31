@@ -64,10 +64,11 @@ function toScheduleTrigger(mode: ScheduleMode, runAtLocal: string): ScheduleTrig
 }
 
 /**
- * `at` needs a real, future timestamp before we let the decision through:
- * `scheduleTriggerSchema` types `runAt` as a bare `z.string()` and never
- * validates it, so an empty or past value would be accepted and stored as a
- * task that either never fires sensibly or fires on the very next tick.
+ * `at` needs a real, future timestamp before we let the decision through.
+ * The server enforces this too (`scheduleTriggerInputSchema` refuses an
+ * unparseable or already-past `runAt` with a 400), so this is no longer the
+ * only guard — it stays because disabling the button is a better answer than
+ * a round-trip that comes back rejected with the decision unapplied.
  */
 function scheduleIsReady(mode: ScheduleMode, runAtLocal: string): boolean {
   if (mode !== 'at') return true;

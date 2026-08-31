@@ -308,6 +308,55 @@ export const scheduleTriggerSchema = z.discriminatedUnion('type', [
 export type ScheduleTrigger = z.infer<typeof scheduleTriggerSchema>;
 
 /**
+ * The *request-body* shape of a trigger, and the only one a route may parse.
+ * Identical to `scheduleTriggerSchema` plus the two checks that are only
+ * meaningful at the instant a task is created:
+ *
+ *   - `runAt` must be a parseable timestamp. A bare `z.string()` accepted
+ *     `"whenever"`, and `isDue`'s `now >= new Date(runAt)` is `false` forever
+ *     against a `NaN` date — so a typo armed a task that looked pending in the
+ *     GUI and could never fire.
+ *   - `runAt` must be in the future. A past timestamp is due on the very next
+ *     tick, which turns "defer this" into "start it now" — the exact opposite
+ *     of what the caller asked for, and it spends money doing it. A local/UTC
+ *     mix-up is enough to produce one.
+ *
+ * Deliberately a *second* schema rather than a tightening of
+ * `scheduleTriggerSchema`: that one is also how the already-persisted
+ * `schedule/task.json`, `schedule/last-run.json` and
+ * `schedule/retry-suggestion.json` are read back, where a `runAt` in the past
+ * is the normal state of affairs (a task created for 10:00 is read at 11:00,
+ * and last-run.json records the trigger of a task that has already fired).
+ * Rejecting the past on read would make a fired task unreadable and an
+ * already-written file un-cancellable.
+ *
+ * Every path that creates a task funnels through a route body that parses
+ * this, so `createScheduledTask` itself needs no equivalent guard — which
+ * matters, because `applyReview` calls it *after* the review is persisted, so
+ * a throw there would fail the request on a decision that had already been
+ * applied.
+ */
+export const scheduleTriggerInputSchema = scheduleTriggerSchema.superRefine((trigger, ctx) => {
+  if (trigger.type !== 'at') return;
+  const runAtMs = Date.parse(trigger.runAt);
+  if (Number.isNaN(runAtMs)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['runAt'],
+      message: `runAt must be an ISO-8601 timestamp; received ${JSON.stringify(trigger.runAt)}.`,
+    });
+    return;
+  }
+  if (runAtMs <= Date.now()) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['runAt'],
+      message: `runAt must be in the future; ${trigger.runAt} has already passed. Start the stage directly instead of scheduling it.`,
+    });
+  }
+});
+
+/**
  * At most one per project, stored at `schedule/task.json`. Creating a new one
  * silently replaces any prior task (see `createScheduledTask`).
  */
@@ -325,6 +374,40 @@ export const scheduledTaskSchema = z.object({
    * guarantee that keeps the scheduler from silently stalling forever.
    */
   fallbackAt: z.string().optional(),
+  /**
+   * THE deadline this task fires on: one absolute instant, resolved once at
+   * creation and never recomputed. For `at` it is `runAt`; for the two reset
+   * triggers it is the window's `resets_at` as the probe reported it at
+   * creation time, clamped to `fallbackAt`.
+   *
+   * Recording it is what makes the scheduler's predicate *monotone* — once
+   * `now >= dueAt` is true it stays true, so a missed tick is caught by the
+   * next one. Comparing against the *live* `resets_at` instead looked
+   * equivalent and was not: that value jumps forward by a whole window at the
+   * exact instant the condition would become true, so the scheduler had to
+   * catch an edge that erases itself, and only ever managed it when
+   * `getPlanUsage()`'s 5-minute cache happened to still hold the pre-rollover
+   * value. A weekly task observed in the wild (loop-0005) sat through its own
+   * reset and could only ever have fired via `fallbackAt`, six days late.
+   *
+   * Optional because tasks written before this field existed are still on
+   * disk; `resolveDueAt` derives one for them on read.
+   */
+  dueAt: z.string().optional(),
+  /**
+   * Whether the window this task waits on was over `USAGE_HIGH_UTILIZATION_PCT`
+   * when the task was created — i.e. whether the task exists *because* usage
+   * was high (`maybeSuggestScheduledRetry`, the GUI's high-usage 409 escape)
+   * rather than because a human deliberately chose to defer while there was
+   * plenty of headroom.
+   *
+   * It gates the capacity signal in `evaluateDue`, and only that. Without the
+   * distinction, "the window is no longer in breach" would fire *every*
+   * reset-triggered task on the next tick — including one picked at 2% usage,
+   * which would turn "defer this" into "start it now", the same failure the
+   * past-`runAt` check refuses at the API boundary.
+   */
+  createdWhileConstrained: z.boolean().optional(),
   resumeIfAvailable: z.boolean().optional(),
   resume: z.boolean().optional(),
 });
@@ -361,6 +444,14 @@ export const scheduleRunLogSchema = z.object({
   loopId: z.string(),
   stage: stageSchema,
   trigger: scheduleTriggerSchema,
+  /**
+   * Which condition made the task due — the recorded deadline, or the plan's
+   * usage dropping back under the high-usage threshold. Without it, a task
+   * that fired at a surprising time is undiagnosable after the fact: the
+   * trigger alone says what was *asked for*, not what actually tripped.
+   * Optional so run logs written before this field still parse.
+   */
+  dueReason: z.enum(['deadline', 'capacity']).optional(),
   error: z.string().optional(),
 });
 export type ScheduleRunLog = z.infer<typeof scheduleRunLogSchema>;
