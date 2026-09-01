@@ -89,17 +89,47 @@ signal_target() {
   kill "-$sig" -- "-$pid" 2>/dev/null || kill "-$sig" "$pid" 2>/dev/null || true
 }
 
+# This script's own pid and every ancestor up to init. `pgrep -f` matches whole
+# command lines, so the shell that invoked us — or the terminal above it — can
+# match a pattern merely by mentioning it, and killing an ancestor kills this
+# script mid-restart. Observed: a shell whose command line contained
+# "tsx watch src/index.ts" was swept as a stray, truncating the run and
+# returning 1 after a restart that had in fact succeeded.
+self_chain() {
+  local pid=$$ chain=''
+  while [ -n "$pid" ] && [ "$pid" != 0 ] && [ "$pid" != 1 ]; do
+    chain="$chain $pid"
+    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+  done
+  printf '%s' "$chain"
+}
+
 # When a service was started outside this script there is no process group to
 # signal, so killing the port holder leaves its `tsx watch` / npm wrappers
 # alive — and a surviving watcher will happily respawn a server onto the port
 # we just freed. Sweep anything left over that (a) matches this service's
-# command and (b) is running out of this checkout, so we never touch an
-# unrelated copy of the repo or someone else's node process.
+# command, (b) is running out of this checkout, and (c) is actually a node or
+# shell process rather than something that merely mentions the pattern on its
+# command line — an editor, a grep, a tail, or the shell running this script.
+# (a) and (b) alone are not enough: `pgrep -f` is a substring match over the
+# whole command line, so without (c) and the ancestor check this sweep can kill
+# its own caller.
+#
+# (c) tests /proc/PID/exe, NOT `ps -o comm=`. Node reports its comm as
+# "MainThread" (it names the main thread), and the sh wrapper's is "sh" while
+# its exe is /usr/bin/dash — so a comm allowlist skips the very `node ... tsx
+# watch` processes this exists to sweep, leaving an orphaned watcher that can
+# respawn a server onto the port. That is not hypothetical; it survived a
+# restart during the fix for this function.
 sweep_strays() {
-  local svc="$1" pat pid cwd
+  local svc="$1" pat pid cwd exe skip
   command -v pgrep >/dev/null 2>&1 || return 0
   if [ "$svc" = backend ]; then pat='tsx watch src/index.ts'; else pat='node_modules/.bin/vite'; fi
+  skip=" $(self_chain) "
   for pid in $(pgrep -f "$pat" 2>/dev/null); do
+    case "$skip" in *" $pid "*) continue ;; esac
+    exe="$(basename "$(readlink -f "/proc/$pid/exe" 2>/dev/null)" 2>/dev/null)"
+    case "$exe" in node|sh|dash) ;; *) continue ;; esac
     cwd="$(readlink -f "/proc/$pid/cwd" 2>/dev/null)" || continue
     case "$cwd" in
       "$ROOT"|"$ROOT"/*)
