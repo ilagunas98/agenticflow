@@ -46,7 +46,7 @@ import {
   isClaudeStage,
   isReviewGate,
   NEXT_STAGE,
-  REVIEW_GATES,
+  reviewOutcomeStage,
   type Stage,
 } from './stateMachine.js';
 import { OrchestratorError } from './errors.js';
@@ -585,13 +585,6 @@ const REVIEW_JSON_PATH: Partial<Record<Stage, (projectId: string, loopId: string
   IMPLEMENTATION_REVIEW: paths.implementationReviewPath,
 };
 
-/** Maps a review-gate stage back to the Claude stage that produced it, for redo/rejection. */
-const REVIEW_GATE_SOURCE: Partial<Record<Stage, Stage>> = {
-  PLAN_REVIEW: 'PLANNING',
-  AGENT_DESIGN_REVIEW: 'AGENT_DESIGN',
-  IMPLEMENTATION_REVIEW: 'IMPLEMENTATION',
-};
-
 export async function applyReview(projectId: string, input: ApplyReviewInput): Promise<PipelineState> {
   const state = await loadState(projectId);
   if (!state) throw new OrchestratorError(`Project ${projectId} has no active loop.`, 404);
@@ -628,14 +621,10 @@ export async function applyReview(projectId: string, input: ApplyReviewInput): P
     await applyEditedArtifact(projectId, state.currentLoopId, gateStage, input.editedContent);
   }
 
-  let nextStage: Stage;
-  let nextStatus: PipelineState['currentStatus'];
   if (input.status === 'rejected') {
     if (gateStage === 'IMPLEMENTATION_REVIEW') {
       await revertImplementationCode(projectId, state.currentLoopId);
     }
-    nextStage = input.rewindTo ?? REVIEW_GATE_SOURCE[gateStage] ?? gateStage;
-    nextStatus = 'pending';
   } else {
     // 'approved' or 'edited'
     if (gateStage === 'AGENT_DESIGN_REVIEW') {
@@ -650,9 +639,9 @@ export async function applyReview(projectId: string, input: ApplyReviewInput): P
         throw err;
       }
     }
-    nextStage = REVIEW_GATES[gateStage] ?? gateStage;
-    nextStatus = 'pending';
   }
+  const nextStage: Stage = reviewOutcomeStage(gateStage, input.status, input.rewindTo);
+  const nextStatus: PipelineState['currentStatus'] = 'pending';
 
   const updated: PipelineState = {
     ...state,

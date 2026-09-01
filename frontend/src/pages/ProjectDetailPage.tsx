@@ -1,12 +1,21 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, PipelineApiError, type PipelineState, type SpendRecord, type Stage } from '../api/client';
+import {
+  api,
+  PipelineApiError,
+  type PipelineState,
+  type ScheduleTrigger,
+  type SpendRecord,
+  type Stage,
+  type StageTokenEstimate,
+} from '../api/client';
 import { LoopRing } from '../components/LoopRing';
 import { DeleteProjectPanel } from '../components/DeleteProjectPanel';
 import { ProportionBar } from '../components/charts/ProportionBar';
 import { Sparkline } from '../components/charts/Sparkline';
 import {
+  estimatesForLoop,
   formatDuration,
   formatRelative,
   loopStats,
@@ -25,6 +34,7 @@ import { RemotePanel } from '../components/RemotePanel';
 import { RetentionPanel } from '../components/RetentionPanel';
 import { SchedulePanel } from '../components/SchedulePanel';
 import { RetrySuggestionPanel } from '../components/RetrySuggestionPanel';
+import { ScheduledTaskPanel } from '../components/ScheduledTaskPanel';
 import { UsageWarningBanner } from '../components/UsageWarningBanner';
 
 const CLAUDE_STAGES: Stage[] = ['PLANNING', 'AGENT_DESIGN', 'IMPLEMENTATION', 'BUGFIX'];
@@ -53,19 +63,26 @@ function titleCase(stage: string): string {
 function SpendSummary({
   state,
   spend,
+  tokenEstimates,
 }: {
   state: PipelineState;
   spend: Record<string, SpendRecord>;
+  tokenEstimates: Record<string, StageTokenEstimate>;
 }) {
+  const loopEstimates = estimatesForLoop(tokenEstimates, state.currentLoopId);
+  // A row earns its place with an actual spend record OR an estimate for a
+  // stage that hasn't run yet — not just the former, so the card can show
+  // what's coming as well as what's already been spent.
   const rows = CLAUDE_STAGES.map((stage) => ({
     stage,
-    record: spend[`${state.currentLoopId}:${stage}`],
-  })).filter((r) => r.record);
+    record: spend[`${state.currentLoopId}:${stage}`] as SpendRecord | undefined,
+    estimate: loopEstimates[stage] as StageTokenEstimate | undefined,
+  })).filter((r) => r.record || r.estimate);
 
   if (rows.length === 0) return null;
   const total = rows.reduce((sum, r) => sum + (r.record?.costUsd ?? 0), 0);
   // null, not zero, when this ledger predates token accounting entirely.
-  const tokens = sumTokenTotals(rows.map((r) => r.record!));
+  const tokens = sumTokenTotals(rows.flatMap((r) => (r.record ? [r.record] : [])));
 
   return (
     <div className="section">
@@ -79,20 +96,28 @@ function SpendSummary({
         )}
       </div>
       <div className="stat-grid">
-        {rows.map(({ stage, record }) => {
-          const stageTokens = tokenTotals(record!);
+        {rows.map(({ stage, record, estimate }) => {
+          const stageTokens = record ? tokenTotals(record) : null;
           return (
             <div key={stage} className="stat">
               <span className="stat-label">{titleCase(stage)}</span>
-              <span className="stat-value">${record!.costUsd.toFixed(3)}</span>
-              <span className="stat-sub">
-                {record!.runs} run{record!.runs === 1 ? '' : 's'}
-              </span>
-              {stageTokens && (
-                <span className="stat-sub mono">
-                  {formatTokens(stageTokens.totalInput)} in · {formatTokens(stageTokens.output)} out
-                  {stageTokens.cacheWrite > 0 && ` · ${formatTokens(stageTokens.cacheWrite)} cache write`}
-                </span>
+              {record ? (
+                <>
+                  <span className="stat-value">${record.costUsd.toFixed(3)}</span>
+                  <span className="stat-sub">
+                    {record.runs} run{record.runs === 1 ? '' : 's'}
+                  </span>
+                  {(stageTokens || estimate) && (
+                    <span className="stat-sub mono">
+                      {stageTokens &&
+                        `${formatTokens(stageTokens.totalInput)} in · ${formatTokens(stageTokens.output)} out`}
+                      {stageTokens && stageTokens.cacheWrite > 0 && ` · ${formatTokens(stageTokens.cacheWrite)} cache write`}
+                      {estimate && `${stageTokens ? ' · ' : ''}est. ~${formatTokens(estimate.estimatedTokens)}`}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="stat-sub">Not started — est. ~{formatTokens(estimate!.estimatedTokens)} tokens</span>
               )}
             </div>
           );
@@ -128,6 +153,18 @@ export function ProjectDetailPage() {
     startStage.mutate(opts);
   };
 
+  // `/:id/stage/start` has no inline `schedule` field to resubmit with, unlike
+  // the review and loop-start routes — so "Schedule for next reset" here goes
+  // through the standalone scheduler route instead of resubmitting this call.
+  const scheduleStage = useMutation({
+    mutationFn: (trigger: ScheduleTrigger) => api.createSchedule(projectId, { trigger }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['schedule', projectId] });
+      void queryClient.invalidateQueries({ queryKey: ['state', projectId] });
+      startStage.reset();
+    },
+  });
+
   if (projectQuery.isLoading || stateQuery.isLoading) {
     return (
       <div className="stack">
@@ -143,6 +180,7 @@ export function ProjectDetailPage() {
   const history = stateQuery.data?.history ?? [];
   const resumable = stateQuery.data?.resumable;
   const spend = stateQuery.data?.spend ?? {};
+  const tokenEstimates = stateQuery.data?.tokenEstimates ?? {};
   const autoAdvance = stateQuery.data?.autoAdvance ?? false;
 
   const canStartStage =
@@ -233,7 +271,12 @@ export function ProjectDetailPage() {
             centerSub="this loop"
           />
           <div className="dash-hero-main">
-            <StageTimeline currentStage={state.currentStage} currentStatus={state.currentStatus} />
+            <StageTimeline
+              currentStage={state.currentStage}
+              currentStatus={state.currentStatus}
+              tokenEstimates={tokenEstimates}
+              loopId={state.currentLoopId}
+            />
             {currentStageSegments.length > 0 && (
               <div className="dash-hero-bar">
                 <ProportionBar
@@ -332,15 +375,22 @@ export function ProjectDetailPage() {
           pending={startStage.isPending}
           onProceed={() => startStage.mutate({ ...lastStartOpts, acknowledgeRisks: true })}
           onCancel={() => startStage.reset()}
+          onSchedule={(trigger: ScheduleTrigger) => scheduleStage.mutate(trigger)}
+          schedulePending={scheduleStage.isPending}
         />
       ) : (
         startStage.isError && <p className="callout-error">{(startStage.error as Error).message}</p>
+      )}
+      {scheduleStage.isError && (
+        <p className="callout-error">{(scheduleStage.error as Error).message}</p>
       )}
       {hasFailed && !resumable?.resumable && resumable?.reason && (
         <p className="callout-info">Can&apos;t resume: {resumable.reason}</p>
       )}
 
       <RetrySuggestionPanel projectId={projectId} />
+
+      <ScheduledTaskPanel projectId={projectId} />
 
       {needsNewLoop && (
         <div className="section">
@@ -360,7 +410,7 @@ export function ProjectDetailPage() {
         </div>
       )}
 
-      {state && <SpendSummary state={state} spend={spend} />}
+      {state && <SpendSummary state={state} spend={spend} tokenEstimates={tokenEstimates} />}
 
       <RemotePanel projectId={projectId} />
 

@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { evaluateHighUsage, getPlanUsage, type HighUsageBreach } from '../../claude/planUsageService.js';
 import { readSpendLedger } from '../../claude/spendLedger.js';
+import { readStageTokenEstimates } from '../../claude/tokenEstimates.js';
 import { config } from '../../config.js';
 import {
   applyReview,
@@ -15,7 +16,8 @@ import {
   startStage,
 } from '../../orchestrator/orchestrator.js';
 import { LoopLifecycleError } from '../../orchestrator/loopLifecycle.js';
-import { scheduleTriggerInputSchema, stageSchema } from '../../projects/schemas.js';
+import { isReviewGate, reviewOutcomeStage, type Stage } from '../../orchestrator/stateMachine.js';
+import { scheduleTriggerInputSchema, stageSchema, type PipelineState } from '../../projects/schemas.js';
 import { formatZodIssues } from '../validation.js';
 
 /**
@@ -95,6 +97,39 @@ function describeBreaches(breaches: HighUsageBreach[]): string {
 }
 
 /**
+ * Which Claude stage a given route call is about to start, and (if Planning
+ * recorded an estimate for it) how many tokens it's expected to cost. Only
+ * AGENT_DESIGN, IMPLEMENTATION and BUGFIX are ever estimable — Planning has no
+ * self-estimate (it's the stage that produces the estimates), so a plain
+ * stage-start call currently sitting on PLANNING, or a review call whose
+ * outcome stage is PLANNING or a review gate, resolves to `undefined`.
+ *
+ * For a review call, the "upcoming stage" is the *outcome* of the decision
+ * being posted, not the current gate — `reviewOutcomeStage` (shared with
+ * `applyReview`) computes exactly what stage a given status/rewindTo pair
+ * lands on, so this can never drift from what actually happens next.
+ */
+async function resolveUpcomingStageEstimate(
+  projectId: string,
+  state: PipelineState,
+  opts: { reviewStatus?: 'approved' | 'edited' | 'rejected'; rewindTo?: Stage } = {},
+): Promise<{ stage: Stage; estimatedTokens: number } | undefined> {
+  let targetStage: Stage;
+  if (opts.reviewStatus) {
+    if (!isReviewGate(state.currentStage)) return undefined;
+    targetStage = reviewOutcomeStage(state.currentStage, opts.reviewStatus, opts.rewindTo);
+  } else {
+    targetStage = state.currentStage;
+  }
+  if (targetStage !== 'AGENT_DESIGN' && targetStage !== 'IMPLEMENTATION' && targetStage !== 'BUGFIX') {
+    return undefined;
+  }
+  const estimates = await readStageTokenEstimates(projectId, state.currentLoopId);
+  const match = estimates.find((e) => e.stage === targetStage);
+  return match ? { stage: match.stage, estimatedTokens: match.estimatedTokens } : undefined;
+}
+
+/**
  * Proactive usage gate for the three routes that directly start Claude work
  * (`POST /:id/loops`, `/:id/stage/start`, `/:id/stage/review`). Runs and
  * replies BEFORE the route calls into the orchestrator, so a blocked request
@@ -109,19 +144,38 @@ function describeBreaches(breaches: HighUsageBreach[]): string {
  * like Part B's `maybeSuggestScheduledRetry` — `getPlanUsage()` already
  * returns `available: false` (hence zero breaches) whenever that probe is off
  * or absent, so no separate kill switch is needed here.
+ *
+ * `estimate`, when resolved by `resolveUpcomingStageEstimate`, can lower the
+ * bar: a stage Planning expects to be large enough (>= USAGE_LARGE_STAGE_
+ * ESTIMATE_TOKENS) is checked against USAGE_ELEVATED_UTILIZATION_PCT instead
+ * of USAGE_HIGH_UTILIZATION_PCT, since a big stage is more likely to run into
+ * a rate limit mid-flight than a small one at the same utilization.
  */
-async function checkHighUsage(reply: FastifyReply, acknowledgeRisks: boolean | undefined): Promise<boolean> {
+async function checkHighUsage(
+  reply: FastifyReply,
+  acknowledgeRisks: boolean | undefined,
+  estimate?: { stage: Stage; estimatedTokens: number },
+): Promise<boolean> {
   if (acknowledgeRisks) return false;
   const usage = await getPlanUsage();
-  const breaches = evaluateHighUsage(usage, config.usageHighUtilizationPct);
+  const isLargeEstimate = !!estimate && estimate.estimatedTokens >= config.usageLargeStageEstimateTokens;
+  const thresholdPct = isLargeEstimate ? config.usageElevatedUtilizationPct : config.usageHighUtilizationPct;
+  const breaches = evaluateHighUsage(usage, thresholdPct);
   if (!breaches.length) return false;
+  const estimateNote = estimate
+    ? ` The upcoming stage (${estimate.stage}) is estimated at ~${estimate.estimatedTokens.toLocaleString()} tokens` +
+      (isLargeEstimate
+        ? `, which is large enough that the bar was lowered to ${thresholdPct}% (instead of the usual ${config.usageHighUtilizationPct}%) for this check.`
+        : '.')
+    : '';
   reply.code(409).send({
     error: 'high_usage_warning',
     message:
-      `Plan usage is at or above ${config.usageHighUtilizationPct}% (${describeBreaches(breaches)}). ` +
+      `Plan usage is at or above ${thresholdPct}% (${describeBreaches(breaches)}).${estimateNote} ` +
       'Starting more Claude work now risks hitting the rate limit mid-run. Resubmit with ' +
       '"acknowledgeRisks": true to proceed anyway, or add a "schedule" trigger to defer this instead.',
     breaches,
+    ...(estimate ? { estimatedTokens: estimate.estimatedTokens, estimatedStage: estimate.stage } : {}),
   });
   return true;
 }
@@ -133,14 +187,22 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
     const autoAdvance = getAutoAdvancePolicy().enabled;
     if (!state) {
       reply.code(404);
-      return { state: null, history: [], resumable: { resumable: false }, spend: {}, autoAdvance };
+      return { state: null, history: [], resumable: { resumable: false }, spend: {}, tokenEstimates: {}, autoAdvance };
     }
-    const [history, resumable, spend] = await Promise.all([
+    const [history, resumable, spend, stageEstimates] = await Promise.all([
       readHistory(id),
       getResumableInfo(id),
       readSpendLedger(id),
+      readStageTokenEstimates(id, state.currentLoopId),
     ]);
-    return { state, history, resumable, spend, autoAdvance };
+    const tokenEstimates: Record<string, { estimatedTokens: number; rationale: string }> = {};
+    for (const est of stageEstimates) {
+      tokenEstimates[`${state.currentLoopId}:${est.stage}`] = {
+        estimatedTokens: est.estimatedTokens,
+        rationale: est.rationale,
+      };
+    }
+    return { state, history, resumable, spend, tokenEstimates, autoAdvance };
   });
 
   app.post('/:id/loops', async (request, reply) => {
@@ -162,7 +224,9 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
   app.post('/:id/stage/start', async (request, reply) => {
     const { id } = request.params as { id: string };
     const { resume, acknowledgeRisks } = startStageBody.parse(request.body ?? {});
-    if (await checkHighUsage(reply, acknowledgeRisks)) return;
+    const state = await loadState(id);
+    const estimate = state ? await resolveUpcomingStageEstimate(id, state) : undefined;
+    if (await checkHighUsage(reply, acknowledgeRisks, estimate)) return;
     try {
       return await startStage(id, { maxConcurrent: config.maxConcurrentStageRuns, resume });
     } catch (err) {
@@ -183,7 +247,16 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
   app.post('/:id/stage/review', async (request, reply) => {
     const { id } = request.params as { id: string };
     const { acknowledgeRisks, ...reviewInput } = parseBody(app, reviewBody, request.body);
-    if (!reviewInput.schedule && (await checkHighUsage(reply, acknowledgeRisks))) return;
+    if (!reviewInput.schedule) {
+      const state = await loadState(id);
+      const estimate = state
+        ? await resolveUpcomingStageEstimate(id, state, {
+            reviewStatus: reviewInput.status,
+            rewindTo: reviewInput.rewindTo,
+          })
+        : undefined;
+      if (await checkHighUsage(reply, acknowledgeRisks, estimate)) return;
+    }
     try {
       return await applyReview(id, reviewInput);
     } catch (err) {

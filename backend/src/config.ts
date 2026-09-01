@@ -58,6 +58,13 @@ const envSchema = z.object({
   // probe is off or absent — same "decorative when absent" posture as the
   // usage banner, no separate kill switch needed.
   USAGE_HIGH_UTILIZATION_PCT: z.coerce.number().min(0).max(100).default(90),
+  // The lower utilization bar applied when the upcoming stage's own
+  // Planning-time estimate is large; expected to be set lower than
+  // USAGE_HIGH_UTILIZATION_PCT.
+  USAGE_ELEVATED_UTILIZATION_PCT: z.coerce.number().min(0).max(100).default(60),
+  // Token estimate (from Planning's stageEstimates) above which a stage counts
+  // as "large" enough to apply the elevated (lower) utilization bar.
+  USAGE_LARGE_STAGE_ESTIMATE_TOKENS: z.coerce.number().int().positive().default(150000),
   // Per-project git remote (GitHub etc.) push/fetch/ls-remote operations. A generous
   // but finite bound — see git/remoteClient.ts's remoteGit() for why this must never
   // be allowed to hang (GIT_TERMINAL_PROMPT=0 alone isn't enough for e.g. a stalled
@@ -182,6 +189,8 @@ export const config = {
   usageCheckTtlMs: parsed.USAGE_CHECK_TTL_MS,
   usageProbeTimeoutMs: parsed.USAGE_PROBE_TIMEOUT_MS,
   usageHighUtilizationPct: parsed.USAGE_HIGH_UTILIZATION_PCT,
+  usageElevatedUtilizationPct: parsed.USAGE_ELEVATED_UTILIZATION_PCT,
+  usageLargeStageEstimateTokens: parsed.USAGE_LARGE_STAGE_ESTIMATE_TOKENS,
   gitPushTimeoutMs: parsed.GIT_PUSH_TIMEOUT_MS,
   autoPushEnabled: parsed.AUTO_PUSH_ENABLED,
   autoCommitEnabled: parsed.AUTO_COMMIT_ENABLED,

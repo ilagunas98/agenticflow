@@ -1,4 +1,5 @@
 import type { Project } from '../projects/schemas.js';
+import type { StageSpendSummary } from './spendLedger.js';
 import { MAX_INLINE_KNOWLEDGE_CHARS, truncateForPrompt } from './promptBudget.js';
 
 /**
@@ -46,4 +47,20 @@ export function rejectionSection(artifact: string, notes: string | undefined): s
     `## Your previous ${artifact} was rejected\n\nA human reviewer rejected your last ${artifact} for this ` +
     `loop with this feedback — address it directly:\n\n${notes}`
   );
+}
+
+/**
+ * Per-stage token averages from this project's own spend ledger, offered as
+ * calibration data for Planning's remaining-stage token estimate. Project-
+ * specific (it's this project's own history), so it belongs in the dynamic
+ * half of a stage's prompt — never before the cache boundary. Returns
+ * `undefined` rather than an empty string when there is no history yet, so an
+ * empty section never gets joined in.
+ */
+export function tokenHistorySection(history: StageSpendSummary[]): string | undefined {
+  if (history.length === 0) return undefined;
+  const lines = history.map(
+    (h) => `- **${h.stage}**: avg ~${h.avgInputTokens} input / ~${h.avgOutputTokens} output tokens (${h.runs} run(s))`,
+  );
+  return `## Historical token usage (this project, prior runs)\n\n${lines.join('\n')}`;
 }

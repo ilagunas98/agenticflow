@@ -256,4 +256,43 @@ describe('context assembly: claude/contextAssembly.ts', () => {
       expect(userPrompt).not.toContain('Step one. Step two.');
     });
   });
+
+  describe('historical token usage (tokenHistorySection)', () => {
+    it('is absent entirely — not merely an empty string — when the spend ledger has no history', async () => {
+      // The fresh project has never recorded any spend, so pipeline/spend.json
+      // does not exist and the ledger reads back as {}.
+      await fs.rm(paths.spendJsonPath(PROJECT_ID), { force: true });
+      const { systemPrompt } = await assemblePlanningContext(project, LOOP);
+      const joined = systemPrompt.join('');
+      expect(joined).not.toContain('## Historical token usage');
+      // Not just "empty" — the section builder returns undefined here, so no
+      // block for it exists in the array at all rather than a blank string.
+      expect(systemPrompt.every((block) => block.length > 0)).toBe(true);
+    });
+
+    it('lands strictly after SYSTEM_PROMPT_DYNAMIC_BOUNDARY when the ledger has history', async () => {
+      const { recordSpend } = await import('../src/claude/spendLedger.js');
+      await recordSpend(PROJECT_ID, 'loop-0001', 'AGENT_DESIGN', 0.1, {
+        inputTokens: 4000,
+        outputTokens: 800,
+        cacheReadInputTokens: 0,
+        cacheCreationInputTokens: 0,
+      });
+
+      const { systemPrompt } = await assemblePlanningContext(project, LOOP);
+      const boundaryIndex = systemPrompt.indexOf(SYSTEM_PROMPT_DYNAMIC_BOUNDARY);
+      expect(boundaryIndex).toBeGreaterThanOrEqual(0);
+
+      const sectionIndex = systemPrompt.findIndex((block) => block.includes('## Historical token usage'));
+      expect(sectionIndex).toBeGreaterThan(boundaryIndex);
+
+      // The static, cacheable prefix must never carry this per-project data.
+      expect(staticPrefix(systemPrompt)).not.toContain('## Historical token usage');
+      expect(dynamicTail(systemPrompt)).toContain('## Historical token usage');
+      expect(dynamicTail(systemPrompt)).toContain('AGENT_DESIGN');
+
+      // Clean up so this doesn't leak into other tests in this file/suite.
+      await fs.rm(paths.spendJsonPath(PROJECT_ID), { force: true });
+    });
+  });
 });

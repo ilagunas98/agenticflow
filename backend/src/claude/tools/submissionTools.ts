@@ -9,6 +9,7 @@ import {
   bugfixSubmissionSchema,
   implementationCompletionSchema,
   planSubmissionSchema,
+  stageTokenEstimateSchema,
   commitMessageSubmissionSchema,
   type CommitMessageSubmission,
   releaseNotesSubmissionSchema,
@@ -79,6 +80,25 @@ export function buildSubmissionsServer(ctx: SubmissionContext): SubmissionServer
         .array(z.string())
         .default([])
         .describe('Questions a human reviewer should weigh in on before this plan is approved.'),
+      stageEstimates: z
+        .array(
+          z.object({
+            stage: stageTokenEstimateSchema.shape.stage.describe(
+              'Which remaining stage this estimate is for.',
+            ),
+            estimatedTokens: z
+              .number()
+              .int()
+              .nonnegative()
+              .describe('Rough total tokens — input + output + cache — for one run of this stage.'),
+            rationale: z.string().min(1).describe('One sentence: scope, file count, complexity.'),
+          }),
+        )
+        .default([])
+        .describe(
+          'Your estimate of remaining-stage token usage for this loop (AGENT_DESIGN, IMPLEMENTATION, BUGFIX), ' +
+            'calibrated against any historical per-stage figures you were given.',
+        ),
     },
     async (args) => {
       const submission = planSubmissionSchema.parse(args);
@@ -89,6 +109,7 @@ export function buildSubmissionsServer(ctx: SubmissionContext): SubmissionServer
           summary: submission.summary,
           risks: submission.risks,
           openQuestions: submission.openQuestions,
+          stageEstimates: submission.stageEstimates,
           submittedAt: new Date().toISOString(),
         },
         submission.markdown,

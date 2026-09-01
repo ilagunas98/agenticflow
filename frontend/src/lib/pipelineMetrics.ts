@@ -1,4 +1,4 @@
-import type { HistoryEntry, SpendRecord, Stage } from '../api/client';
+import type { HistoryEntry, SpendRecord, Stage, StageTokenEstimate } from '../api/client';
 
 /**
  * Everything the dashboard shows that isn't already a field on the API response.
@@ -154,6 +154,25 @@ export function spendForLoop(
   return Object.entries(spend)
     .filter(([key]) => key.startsWith(`${loopId}:`))
     .map(([key, record]) => ({ stage: key.slice(loopId.length + 1) as Stage, record }));
+}
+
+/**
+ * Token estimates for a single loop, keyed by stage. Mirrors `spendForLoop`
+ * exactly — same `"<loopId>:<STAGE>"` key convention, same prefix filter — but
+ * returns a map rather than a list since callers look estimates up by stage
+ * rather than iterating every one at once.
+ */
+export function estimatesForLoop(
+  estimates: Record<string, StageTokenEstimate>,
+  loopId: string,
+): Record<string, StageTokenEstimate> {
+  const out: Record<string, StageTokenEstimate> = {};
+  for (const [key, estimate] of Object.entries(estimates)) {
+    if (!key.startsWith(`${loopId}:`)) continue;
+    const stage = key.slice(loopId.length + 1);
+    out[stage] = estimate;
+  }
+  return out;
 }
 
 /**

@@ -183,11 +183,29 @@ export const repoMapSubmissionSchema = z.object({
 });
 export type RepoMapSubmission = z.infer<typeof repoMapSubmissionSchema>;
 
+/**
+ * A rough token-usage estimate for one of the remaining stages of this loop,
+ * submitted alongside the plan so Planning's own cost projection lives next to
+ * the document a human is about to review. Calibration data (this project's
+ * own historical per-stage averages) is supplied to Planning in its prompt;
+ * this schema just gives Claude a shape to report its estimate back in.
+ */
+export const stageTokenEstimateSchema = z.object({
+  stage: z.enum(['AGENT_DESIGN', 'IMPLEMENTATION', 'BUGFIX']),
+  estimatedTokens: z.number().int().nonnegative(),
+  rationale: z.string().min(1),
+});
+export type StageTokenEstimate = z.infer<typeof stageTokenEstimateSchema>;
+
 export const planSubmissionSchema = z.object({
   markdown: z.string().min(1),
   summary: z.string().min(1),
   risks: z.array(z.string()).default([]),
   openQuestions: z.array(z.string()).default([]),
+  // `.default([])` is load-bearing: existing plan.md frontmatter and every
+  // existing caller that parses a plan submission without this field must
+  // keep working unchanged.
+  stageEstimates: z.array(stageTokenEstimateSchema).default([]),
 });
 export type PlanSubmission = z.infer<typeof planSubmissionSchema>;
 

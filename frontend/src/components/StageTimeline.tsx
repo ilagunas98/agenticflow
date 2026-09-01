@@ -1,5 +1,6 @@
 import { motion } from 'framer-motion';
-import { STAGES, type Stage, type StageStatus } from '../api/client';
+import { STAGES, type Stage, type StageStatus, type StageTokenEstimate } from '../api/client';
+import { estimatesForLoop, formatTokens } from '../lib/pipelineMetrics';
 
 const LABELS: Record<Stage, string> = {
   IDEATION: 'Ideation',
@@ -12,10 +13,23 @@ const LABELS: Record<Stage, string> = {
   BUGFIX: 'Bug Fix',
 };
 
-export function StageTimeline({ currentStage, currentStatus }: { currentStage: Stage; currentStatus: StageStatus }) {
+export function StageTimeline({
+  currentStage,
+  currentStatus,
+  tokenEstimates,
+  loopId,
+}: {
+  currentStage: Stage;
+  currentStatus: StageStatus;
+  /** Keyed `"<loopId>:<STAGE>"`, same as `StateAndHistory.tokenEstimates`. Optional and
+   * backward compatible — omit both this and `loopId` to render exactly as before. */
+  tokenEstimates?: Record<string, StageTokenEstimate>;
+  loopId?: string;
+}) {
   const currentIndex = STAGES.indexOf(currentStage);
   const isRunning = currentStatus === 'running';
   const isReview = currentStatus === 'awaiting_review';
+  const loopEstimates = tokenEstimates && loopId ? estimatesForLoop(tokenEstimates, loopId) : {};
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', width: '100%', overflowX: 'auto', paddingBottom: 4 }}>
@@ -23,12 +37,16 @@ export function StageTimeline({ currentStage, currentStatus }: { currentStage: S
         const isCurrent = stage === currentStage;
         const isPast = i < currentIndex;
         const connectorFilled = i < currentIndex;
+        const estimate = loopEstimates[stage];
+        const estimateSuffix = estimate
+          ? ` — est. ~${formatTokens(estimate.estimatedTokens)} tokens: ${estimate.rationale}`
+          : '';
 
         return (
           <div key={stage} style={{ display: 'flex', alignItems: 'center', flex: i < STAGES.length - 1 ? 1 : undefined }}>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, flexShrink: 0 }}>
               <motion.div
-                title={`${LABELS[stage]}${isCurrent ? ` (${currentStatus})` : ''}`}
+                title={`${LABELS[stage]}${isCurrent ? ` (${currentStatus})` : ''}${estimateSuffix}`}
                 animate={
                   isCurrent && isRunning
                     ? { boxShadow: ['0 0 0 0 rgba(139,92,246,0.45)', '0 0 0 8px rgba(139,92,246,0)'] }

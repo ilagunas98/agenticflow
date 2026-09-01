@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, PipelineApiError, type ProjectSummary } from '../api/client';
+import { api, PipelineApiError, type ProjectSummary, type ScheduleTrigger } from '../api/client';
 import { UsageWarningBanner } from '../components/UsageWarningBanner';
 
 function statusLabel(p: ProjectSummary): { text: string; tone: 'ready' | 'busy' | 'attention' } {
@@ -111,7 +111,7 @@ export function SubmitFeaturePage() {
   };
 
   const build = useMutation({
-    mutationFn: (opts: { acknowledgeRisks?: boolean } = {}) =>
+    mutationFn: (opts: { acknowledgeRisks?: boolean; schedule?: ScheduleTrigger } = {}) =>
       api.startLoop(projectId, { title, ideaMarkdown: body }, opts),
     onSuccess: () => {
       invalidate(projectId);
@@ -242,6 +242,8 @@ export function SubmitFeaturePage() {
                   pending={build.isPending}
                   onProceed={() => build.mutate({ acknowledgeRisks: true })}
                   onCancel={() => build.reset()}
+                  onSchedule={(trigger) => build.mutate({ schedule: trigger })}
+                  schedulePending={build.isPending}
                 />
               ) : (
                 error && <p className="callout-error">{(error as Error).message}</p>

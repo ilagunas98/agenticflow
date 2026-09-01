@@ -10,6 +10,7 @@ import { loadState, readHistory, registerStageHandler } from '../src/orchestrato
 import { PlanningStageHandler } from '../src/orchestrator/stages/planning.js';
 import * as paths from '../src/projects/paths.js';
 import { planSubmissionSchema } from '../src/projects/schemas.js';
+import { readFrontmatterDoc, writeFrontmatterDoc } from '../src/utils/markdown.js';
 import { callSdkTool } from './testHelpers.js';
 
 /**
@@ -332,6 +333,162 @@ describe('Part C: proactive usage gate (api/routes/pipeline.ts)', () => {
 
       const historyAfterAck = await readHistory(id);
       expect(historyAfterAck.length).toBeGreaterThan(historyBefore.length);
+
+      await fs.rm(paths.projectDir(id), { recursive: true, force: true });
+    });
+  });
+
+  describe('elevated-but-not-high usage (70%) + per-stage estimate gating', () => {
+    // Between USAGE_ELEVATED_UTILIZATION_PCT (60, default) and
+    // USAGE_HIGH_UTILIZATION_PCT (90, default): too low to trip the plain
+    // high-usage check, but high enough that a *large* per-stage estimate
+    // lowers the bar it's checked against (see checkHighUsage's `isLargeEstimate`
+    // branch in api/routes/pipeline.ts).
+    const MODERATE_PCT = 70;
+
+    beforeAll(() => {
+      registerUsageProbe(fakeProbe(MODERATE_PCT, 5));
+    });
+
+    it('passes through with no 409 when the upcoming stage has no large estimate recorded', async () => {
+      const id = 'test-usage-guard-moderate-no-estimate';
+      await createProjectViaApi(app, id);
+
+      invalidatePlanUsageCache();
+      const loopsRes = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${id}/loops`,
+        payload: { title: 'idea', ideaMarkdown: 'body' },
+      });
+      expect(loopsRes.statusCode).toBe(201);
+
+      invalidatePlanUsageCache();
+      const startRes = await app.inject({ method: 'POST', url: `/api/projects/${id}/stage/start`, payload: {} });
+      expect(startRes.statusCode).toBe(200);
+      await waitForStage(id, 'PLAN_REVIEW');
+
+      // The fixture Planning run never submits stageEstimates, so plan.md's
+      // frontmatter carries an empty list — nothing for AGENT_DESIGN to match.
+      invalidatePlanUsageCache();
+      const reviewRes = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${id}/stage/review`,
+        payload: { status: 'approved' },
+      });
+      expect(reviewRes.statusCode).toBe(200);
+      expect((await loadState(id))?.currentStage).toBe('AGENT_DESIGN');
+      expect((await loadState(id))?.currentStatus).toBe('pending');
+
+      // No AGENT_DESIGN handler is registered in this file, so a pass-through
+      // start simply leaves the stage `running` rather than completing it —
+      // the point here is only that the gate did not 409.
+      invalidatePlanUsageCache();
+      const startAgentDesignRes = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${id}/stage/start`,
+        payload: {},
+      });
+      expect(startAgentDesignRes.statusCode).toBe(200);
+      expect(startAgentDesignRes.json().currentStatus).toBe('running');
+
+      await fs.rm(paths.projectDir(id), { recursive: true, force: true });
+    });
+
+    it('blocks with a 409 carrying estimatedTokens/estimatedStage when the upcoming stage has a large estimate for that exact stage', async () => {
+      const id = 'test-usage-guard-moderate-large-estimate';
+      await createProjectViaApi(app, id);
+
+      invalidatePlanUsageCache();
+      const loopsRes = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${id}/loops`,
+        payload: { title: 'idea', ideaMarkdown: 'body' },
+      });
+      expect(loopsRes.statusCode).toBe(201);
+
+      invalidatePlanUsageCache();
+      const startRes = await app.inject({ method: 'POST', url: `/api/projects/${id}/stage/start`, payload: {} });
+      expect(startRes.statusCode).toBe(200);
+      await waitForStage(id, 'PLAN_REVIEW');
+
+      invalidatePlanUsageCache();
+      const reviewRes = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${id}/stage/review`,
+        payload: { status: 'approved' },
+      });
+      expect(reviewRes.statusCode).toBe(200);
+      const stateAfterReview = await loadState(id);
+      expect(stateAfterReview?.currentStage).toBe('AGENT_DESIGN');
+      expect(stateAfterReview?.currentStatus).toBe('pending');
+
+      // Overwrite plan.md's frontmatter with a large estimate for exactly the
+      // upcoming stage (AGENT_DESIGN), well over USAGE_LARGE_STAGE_ESTIMATE_TOKENS (150000).
+      const planPath = paths.planMdPath(id, stateAfterReview!.currentLoopId);
+      const raw = await fs.readFile(planPath, 'utf8');
+      const { data, content } = readFrontmatterDoc<Record<string, unknown>>(raw);
+      const updated = writeFrontmatterDoc(
+        {
+          ...data,
+          stageEstimates: [
+            { stage: 'AGENT_DESIGN', estimatedTokens: 200000, rationale: 'Large, multi-agent design expected.' },
+          ],
+        },
+        content,
+      );
+      await fs.writeFile(planPath, updated, 'utf8');
+
+      const historyBefore = await readHistory(id);
+
+      invalidatePlanUsageCache();
+      const blockedRes = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${id}/stage/start`,
+        payload: {},
+      });
+      expect(blockedRes.statusCode).toBe(409);
+      const body = blockedRes.json();
+      expect(body.error).toBe('high_usage_warning');
+      expect(body.estimatedTokens).toBe(200000);
+      expect(body.estimatedStage).toBe('AGENT_DESIGN');
+
+      // No state change from the blocked attempt.
+      expect((await loadState(id))?.currentStage).toBe('AGENT_DESIGN');
+      expect((await loadState(id))?.currentStatus).toBe('pending');
+      expect((await readHistory(id)).length).toBe(historyBefore.length);
+
+      // acknowledgeRisks still gets past it, exactly like the plain high-usage case.
+      invalidatePlanUsageCache();
+      const okRes = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${id}/stage/start`,
+        payload: { acknowledgeRisks: true },
+      });
+      expect(okRes.statusCode).toBe(200);
+      expect(okRes.json().currentStatus).toBe('running');
+
+      await fs.rm(paths.projectDir(id), { recursive: true, force: true });
+    });
+
+    it('POST /:id/loops is unaffected: a fresh Planning start never looks up a stage estimate, so it passes through unchanged at this same 70% utilization', async () => {
+      const id = 'test-usage-guard-moderate-loops-unaffected';
+      await createProjectViaApi(app, id);
+
+      expect(await loadState(id)).toBeNull();
+
+      invalidatePlanUsageCache();
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${id}/loops`,
+        payload: { title: 'idea', ideaMarkdown: 'body' },
+      });
+      // 70% is below USAGE_HIGH_UTILIZATION_PCT (90) and /:id/loops never
+      // resolves a per-stage estimate (there is no loop/plan yet to read one
+      // from) — Planning itself has no self-estimate — so this must pass
+      // exactly as it did before per-stage estimates existed.
+      expect(res.statusCode).toBe(201);
+      expect((await loadState(id))?.currentStage).toBe('PLANNING');
+      expect((await loadState(id))?.currentStatus).toBe('pending');
 
       await fs.rm(paths.projectDir(id), { recursive: true, force: true });
     });

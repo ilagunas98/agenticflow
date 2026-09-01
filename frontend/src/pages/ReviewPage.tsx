@@ -277,8 +277,9 @@ function ReviewActions({
             breaches={submitReview.error.breaches}
             pending={submitReview.isPending}
             onProceed={() => runReview({ ...lastInput, acknowledgeRisks: true })}
-            onSchedule={() => runReview({ ...lastInput, schedule: { type: 'next_5h_reset' } })}
             onCancel={() => submitReview.reset()}
+            onSchedule={(trigger) => runReview({ ...lastInput, schedule: trigger })}
+            schedulePending={submitReview.isPending}
           />
         </div>
       ) : (
@@ -324,6 +325,19 @@ function PlanReview({ projectId, loopId }: { projectId: string; loopId: string }
           <ul style={{ margin: 0, paddingLeft: '1.2em', color: 'var(--text-secondary)' }}>
             {frontmatter.openQuestions.map((q, i) => (
               <li key={i}>{String(q)}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {Array.isArray(frontmatter.stageEstimates) && frontmatter.stageEstimates.length > 0 && (
+        <div className="section">
+          <div className="section-title">Estimated token spend</div>
+          <ul style={{ margin: 0, paddingLeft: '1.2em', color: 'var(--text-secondary)' }}>
+            {frontmatter.stageEstimates.map((e, i) => (
+              <li key={i}>
+                <strong style={{ color: 'var(--text-primary)' }}>{humanize(e.stage as Stage)}</strong> — ~
+                {e.estimatedTokens.toLocaleString()} tokens: {e.rationale}
+              </li>
             ))}
           </ul>
         </div>

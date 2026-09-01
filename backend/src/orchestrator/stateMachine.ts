@@ -32,6 +32,13 @@ export const REVIEW_GATES: Partial<Record<Stage, Stage>> = {
   IMPLEMENTATION_REVIEW: 'BUGFIX',
 };
 
+/** Maps a review-gate stage back to the Claude stage that produced it, for redo/rejection. */
+export const REVIEW_GATE_SOURCE: Partial<Record<Stage, Stage>> = {
+  PLAN_REVIEW: 'PLANNING',
+  AGENT_DESIGN_REVIEW: 'AGENT_DESIGN',
+  IMPLEMENTATION_REVIEW: 'IMPLEMENTATION',
+};
+
 /** The "big" Claude-invoking stages, in pipeline order. */
 export const CLAUDE_STAGES: Stage[] = ['PLANNING', 'AGENT_DESIGN', 'IMPLEMENTATION', 'BUGFIX'];
 
@@ -49,6 +56,24 @@ export const NEXT_STAGE: Record<Stage, Stage | 'LOOP_COMPLETE'> = {
 
 export function isReviewGate(stage: Stage): boolean {
   return stage in REVIEW_GATES;
+}
+
+/**
+ * Pure "what stage comes next after a review decision" computation, shared by
+ * `applyReview` and any route-layer code that needs to preview the outcome.
+ * A rejection goes to an explicit `rewindTo`, else back to the stage that
+ * produced this gate's artifact, else stays put; approved/edited advance
+ * through `REVIEW_GATES`, else stay put.
+ */
+export function reviewOutcomeStage(
+  gateStage: Stage,
+  status: 'approved' | 'edited' | 'rejected',
+  rewindTo?: Stage,
+): Stage {
+  if (status === 'rejected') {
+    return rewindTo ?? REVIEW_GATE_SOURCE[gateStage] ?? gateStage;
+  }
+  return REVIEW_GATES[gateStage] ?? gateStage;
 }
 
 export function isClaudeStage(stage: Stage): boolean {

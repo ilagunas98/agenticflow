@@ -1,16 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type RetryScheduleSuggestion } from '../api/client';
-
-function formatWindow(window: RetryScheduleSuggestion['window']): string {
-  return window === 'five_hour' ? '5-hour' : '7-day';
-}
-
-function describeTrigger(trigger: RetryScheduleSuggestion['trigger']): string {
-  if (trigger.type === 'at') return `at ${new Date(trigger.runAt).toLocaleString()}`;
-  if (trigger.type === 'next_5h_reset') return 'at the next 5-hour usage reset';
-  return 'at the next weekly usage reset';
-}
+import { api } from '../api/client';
+import { describeTrigger, formatWindow } from '../lib/scheduleFormat';
 
 /**
  * A reactive, consent-gated suggestion (backend's

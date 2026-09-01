@@ -14,6 +14,7 @@ import { PlanningStageHandler } from '../src/orchestrator/stages/planning.js';
 import * as paths from '../src/projects/paths.js';
 import { planSubmissionSchema } from '../src/projects/schemas.js';
 import { readFrontmatterDoc } from '../src/utils/markdown.js';
+import { readStageTokenEstimates } from '../src/claude/tokenEstimates.js';
 import { callSdkTool } from './testHelpers.js';
 
 const PROJECT_ID = 'test-widget-app';
@@ -51,6 +52,11 @@ function makeFakeQueryFn(sessionId: string): QueryFn {
       summary: 'Three-step widget plan.',
       risks: ['Scope creep'],
       openQuestions: [],
+      stageEstimates: [
+        { stage: 'AGENT_DESIGN', estimatedTokens: 12000, rationale: 'Small, single-agent team.' },
+        { stage: 'IMPLEMENTATION', estimatedTokens: 180000, rationale: 'Several files, moderate complexity.' },
+        { stage: 'BUGFIX', estimatedTokens: 20000, rationale: 'Small follow-up fixes expected.' },
+      ],
     });
 
     await callSdkTool(options!.mcpServers!.submissions as any, SUBMIT_PLAN_TOOL, submission);
@@ -182,6 +188,25 @@ describe('Planning stage end-to-end (mocked Claude client)', () => {
     const { data, content } = readFrontmatterDoc(planRaw);
     expect(content).toContain('Build the widget');
     expect((data as any).summary).toBe('Three-step widget plan.');
+
+    // The frontmatter written by submit_plan carries the estimates verbatim...
+    expect((data as any).stageEstimates).toEqual([
+      { stage: 'AGENT_DESIGN', estimatedTokens: 12000, rationale: 'Small, single-agent team.' },
+      { stage: 'IMPLEMENTATION', estimatedTokens: 180000, rationale: 'Several files, moderate complexity.' },
+      { stage: 'BUGFIX', estimatedTokens: 20000, rationale: 'Small follow-up fixes expected.' },
+    ]);
+
+    // ...and readStageTokenEstimates parses the same file back into the same shape.
+    const estimates = await readStageTokenEstimates(PROJECT_ID, state!.currentLoopId);
+    expect(estimates).toEqual([
+      { stage: 'AGENT_DESIGN', estimatedTokens: 12000, rationale: 'Small, single-agent team.' },
+      { stage: 'IMPLEMENTATION', estimatedTokens: 180000, rationale: 'Several files, moderate complexity.' },
+      { stage: 'BUGFIX', estimatedTokens: 20000, rationale: 'Small follow-up fixes expected.' },
+    ]);
+    // Real enum values, not just any string that happened to round-trip.
+    for (const est of estimates) {
+      expect(['AGENT_DESIGN', 'IMPLEMENTATION', 'BUGFIX']).toContain(est.stage);
+    }
   });
 
   it('rejects starting the stage again while it is not in a startable status (409)', async () => {

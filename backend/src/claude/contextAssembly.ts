@@ -18,7 +18,9 @@ import {
   knowledgeSection,
   projectSection,
   rejectionSection,
+  tokenHistorySection,
 } from './promptSections.js';
+import { readSpendLedger, summarizeStageSpendHistory } from './spendLedger.js';
 
 async function readIfExists(p: string): Promise<string | undefined> {
   try {
@@ -132,7 +134,9 @@ const PLANNING_STATIC =
   'and produce a clear, actionable implementation plan for it. When your plan is complete, call the ' +
   '`submit_plan` tool exactly once — that is the only way to end this stage. Do not attempt to write or edit ' +
   'any files yourself; planning stages never modify code.\n\n' +
-  REPO_MAP_INSTRUCTION;
+  REPO_MAP_INSTRUCTION +
+  '\n\nAlso use `submit_plan`\'s `stageEstimates` field to estimate remaining-stage token usage for the ' +
+  'stages still ahead in this loop, using any historical calibration data you are given as a guide.';
 
 /**
  * Assembles the Planning stage's context from files already on disk: the
@@ -144,10 +148,11 @@ export async function assemblePlanningContext(
   loopId: string,
   opts: StageContextOptions = {},
 ): Promise<PlanningContext> {
-  const [ideaMd, knowledgeIndex, repoMap] = await Promise.all([
+  const [ideaMd, knowledgeIndex, repoMap, spendLedger] = await Promise.all([
     readIfExists(paths.loopIdeaPath(project.id, loopId)),
     readIfExists(paths.knowledgeIndexPath(project.id)),
     ensureRepoMap(project.id),
+    readSpendLedger(project.id),
   ]);
 
   const loopNumber = Number.parseInt(loopId.replace('loop-', ''), 10);
@@ -163,6 +168,9 @@ export async function assemblePlanningContext(
     repoMapSection(repoMap),
     knowledgeSection(knowledgeIndex),
     priorBugfixReport && `## Previous loop's bug-fix report\n\n${priorBugfixReport}`,
+    // Project-specific calibration data, so it belongs in the dynamic half —
+    // never before the cache boundary.
+    tokenHistorySection(summarizeStageSpendHistory(spendLedger)),
     // On a resumed retry the notes lead the new turn instead, so they are not
     // also pinned into the system prompt.
     !opts.resumed && rejectionSection('plan', opts.rejectionNotes),

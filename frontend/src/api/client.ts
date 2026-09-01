@@ -21,9 +21,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // a pre-loop sync block (`code/` diverged from its remote) explains the
     // remedy in its message, and rendering the raw body would bury it.
     const text = await res.text();
-    let parsed: { error?: string; message?: string; breaches?: HighUsageBreach[] } | undefined;
+    let parsed:
+      | {
+          error?: string;
+          message?: string;
+          breaches?: HighUsageBreach[];
+          estimatedTokens?: number;
+          estimatedStage?: string;
+        }
+      | undefined;
     try {
-      parsed = JSON.parse(text) as { error?: string; message?: string; breaches?: HighUsageBreach[] };
+      parsed = JSON.parse(text) as {
+        error?: string;
+        message?: string;
+        breaches?: HighUsageBreach[];
+        estimatedTokens?: number;
+        estimatedStage?: string;
+      };
     } catch {
       // Not JSON — fall through to the raw text below.
     }
@@ -36,7 +50,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // still a plain `Error` so an untouched `catch (err) { ... (err as
     // Error).message }` keeps working exactly as before.
     if (res.status === 409 && parsed?.error === 'high_usage_warning' && Array.isArray(parsed.breaches)) {
-      throw new PipelineApiError(message ?? 'Plan usage is too high right now.', parsed.breaches);
+      throw new PipelineApiError(message ?? 'Plan usage is too high right now.', parsed.breaches, {
+        estimatedTokens: parsed.estimatedTokens,
+        estimatedStage: parsed.estimatedStage,
+      });
     }
     throw new Error(message ?? `${init?.method ?? 'GET'} ${path} failed: ${res.status} ${text}`);
   }
@@ -59,10 +76,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
  */
 export class PipelineApiError extends Error {
   breaches: HighUsageBreach[];
-  constructor(message: string, breaches: HighUsageBreach[]) {
+  /** Rough token estimate for the stage the caller was about to start, when the server had one. */
+  estimatedTokens?: number;
+  /** The stage that estimate applies to — one of AGENT_DESIGN/IMPLEMENTATION/BUGFIX. */
+  estimatedStage?: string;
+  constructor(
+    message: string,
+    breaches: HighUsageBreach[],
+    estimate?: { estimatedTokens?: number; estimatedStage?: string },
+  ) {
     super(message);
     this.name = 'PipelineApiError';
     this.breaches = breaches;
+    this.estimatedTokens = estimate?.estimatedTokens;
+    this.estimatedStage = estimate?.estimatedStage;
   }
 }
 
@@ -428,12 +455,21 @@ export interface SpendRecord {
   cacheCreationInputTokens?: number;
 }
 
+/** A rough pre-run token estimate for a not-yet-run (or already-run) stage,
+ * derived by the planning stage and surfaced next to actual spend for comparison. */
+export interface StageTokenEstimate {
+  estimatedTokens: number;
+  rationale: string;
+}
+
 export interface StateAndHistory {
   state: PipelineState | null;
   history: HistoryEntry[];
   resumable: ResumableInfo;
   /** Keyed `"<loopId>:<STAGE>"`. */
   spend: Record<string, SpendRecord>;
+  /** Keyed `"<loopId>:<STAGE>"`, same convention as `spend`. `{}` when `state` is null. */
+  tokenEstimates: Record<string, StageTokenEstimate>;
   /** Server-wide: does a review decision chain straight into the next stage? */
   autoAdvance: boolean;
 }
@@ -468,7 +504,13 @@ export interface ScanResult {
 }
 
 export interface PlanArtifact {
-  frontmatter: { summary?: string; risks?: string[]; openQuestions?: string[] } & Record<string, unknown>;
+  frontmatter: {
+    summary?: string;
+    risks?: string[];
+    openQuestions?: string[];
+    /** Per-stage token estimates for the loop's remaining Claude stages. */
+    stageEstimates?: Array<{ stage: string; estimatedTokens: number; rationale: string }>;
+  } & Record<string, unknown>;
   markdown: string;
 }
 
@@ -561,9 +603,8 @@ export interface HighUsageBreach {
 // retryScheduleSuggestionSchema / scheduleRunLogSchema. The read
 // (`getSchedule`), the consent-gated retry-suggestion accept/dismiss calls,
 // and `ReviewInput.schedule` (ReviewPage's "when to start the next stage"
-// picker) are wired up. A standalone createSchedule/cancelSchedule panel,
-// independent of a review decision, is still unwired (see CLAUDE.md's
-// "Known gaps" note).
+// picker) are wired up, as is the standalone create/cancel affordance
+// (`ScheduledTaskPanel`, mounted on ProjectDetailPage).
 export type ScheduleTrigger =
   | { type: 'at'; runAt: string }
   | { type: 'next_5h_reset' }
@@ -668,7 +709,7 @@ export const api = {
   startLoop: (
     id: string,
     input: { ideationEntryId: string } | { title: string; ideaMarkdown: string },
-    opts: { acknowledgeRisks?: boolean } = {},
+    opts: { acknowledgeRisks?: boolean; schedule?: ScheduleTrigger } = {},
   ) =>
     request<PipelineState>(`/api/projects/${id}/loops`, {
       method: 'POST',
@@ -752,11 +793,16 @@ export const api = {
       body: JSON.stringify(keepLoops ? { keepLoops } : {}),
     }),
 
-  // Task Scheduler reads, cancel, and the consent-gated retry-suggestion
-  // actions. *Creating* a task still goes through `ReviewInput.schedule` on
-  // `review()` above (or `POST /:id/loops`); there is no standalone create
-  // affordance in the GUI, only this cancel.
+  // Task Scheduler reads, create, cancel, and the consent-gated
+  // retry-suggestion actions. A task may also be created inline by a review
+  // decision (`ReviewInput.schedule` on `review()` above) or by
+  // `POST /:id/loops`; `createSchedule` is the standalone path.
   getSchedule: (id: string) => request<ScheduleInfo>(`/api/projects/${id}/schedule`),
+  createSchedule: (id: string, input: { trigger: ScheduleTrigger; resume?: boolean }) =>
+    request<ScheduledTask>(`/api/projects/${id}/schedule`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
   /**
    * `DELETE /:id/schedule` — 404s when there is no pending task.
    *

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { HighUsageBreach } from '../api/client';
+import type { HighUsageBreach, ScheduleTrigger } from '../api/client';
 
 function formatWindow(window: HighUsageBreach['window']): string {
   return window === 'five_hour' ? '5-hour' : '7-day';
@@ -21,7 +21,8 @@ function formatWindow(window: HighUsageBreach['window']): string {
  * than being a single accidental click away.
  *
  * `onSchedule` (optional) surfaces the third option the 409's own message
- * names — deferring instead of proceeding. It is deliberately NOT gated on the
+ * names — deferring instead of proceeding. It receives the trigger matching
+ * whichever window actually breached. It is deliberately NOT gated on the
  * acknowledgement checkbox: that box exists to slow down spending now, and
  * scheduling is the cautious branch, not the risky one.
  */
@@ -32,15 +33,21 @@ export function UsageWarningBanner({
   onSchedule,
   onCancel,
   pending,
+  schedulePending,
 }: {
   message: string;
   breaches: HighUsageBreach[];
   onProceed: () => void;
-  onSchedule?: () => void;
+  onSchedule?: (trigger: ScheduleTrigger) => void;
   onCancel?: () => void;
   pending?: boolean;
+  schedulePending?: boolean;
 }) {
   const [acknowledged, setAcknowledged] = useState(false);
+
+  const scheduleTrigger: ScheduleTrigger = breaches.some((b) => b.window === 'five_hour')
+    ? { type: 'next_5h_reset' }
+    : { type: 'next_weekly_reset' };
 
   return (
     <div className="callout-warn stack" style={{ gap: 8 }}>
@@ -69,8 +76,13 @@ export function UsageWarningBanner({
           {pending ? 'Proceeding…' : 'Proceed anyway'}
         </button>
         {onSchedule && (
-          <button type="button" className="btn btn-sm" onClick={onSchedule} disabled={pending}>
-            Schedule for next reset
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => onSchedule(scheduleTrigger)}
+            disabled={schedulePending}
+          >
+            {schedulePending ? 'Scheduling…' : 'Schedule for next reset'}
           </button>
         )}
         {onCancel && (
