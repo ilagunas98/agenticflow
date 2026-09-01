@@ -65,23 +65,35 @@ const REPO_MAP_INSTRUCTION =
  * `query()`: nothing sends a follow-up turn, so ending a turn to wait on
  * something is the same as ending the run.
  *
- * loop-0005's Implementation stage did exactly that. It launched Part A and
- * Part B as **background** agents, said "I'll wait for the notifications from
- * both agents before proceeding to Part C", and ended its turn. The run
- * finished, both subagents were killed mid-exploration before either had
- * written a byte, and `mark_implementation_complete` was never called — $0.97
- * for an empty diff. The prompt only said to "delegate via the Agent tool",
- * which does not distinguish waiting for a result from parking on a
- * notification, so this spells out the difference.
+ * loop-0005's Implementation stage did exactly that, twice. It launched Part A
+ * and Part B via the Agent tool, said "I'll wait for the notifications from
+ * both agents before proceeding to Part C", and ended its turn. Both runs
+ * ended there, their subagents killed mid-exploration before either had
+ * written a byte, `mark_implementation_complete` never called — $0.97 and then
+ * $0.6 for two 0-byte diffs.
+ *
+ * The decisive detail is that **the model never asked for background
+ * execution**: both calls passed only `description`/`subagent_type`/`prompt`.
+ * `AgentInput.run_in_background` defaults to *true* ("Agents run in the
+ * background by default; you will be notified when one completes"), and the
+ * tool's own description argues for leaving it that way "so the user can hand
+ * you other work". In a stage run there is no user, no next turn, and no way
+ * for that notification to ever be delivered. So the instruction has to name
+ * the parameter — telling a model not to "launch background agents" while the
+ * tool backgrounds them by default and advises doing so is not an instruction
+ * it can act on.
  */
 const SINGLE_TURN_INSTRUCTION =
   'You get exactly one turn, and nothing will wake you up: this stage is a single non-interactive run with ' +
-  'no human and no follow-up message. Delegate to a subagent only in a way that returns its result to you ' +
-  'within this turn, and wait for that result before moving on. Never launch a background or async agent, ' +
-  'and never end your turn to wait for a notification, a poll, or another process — the run ends with your ' +
-  'turn, any work still in flight is killed, and the stage is recorded as failed however much it cost. If ' +
-  'you cannot finish everything, do what you can and report the rest as known issues in your submission ' +
-  'tool call, which is the only thing that ends this stage successfully.';
+  'no human, no follow-up message, and no way to receive a notification. **Every Agent call you make must ' +
+  'pass `run_in_background: false`.** That parameter defaults to true, and the Agent tool will otherwise ' +
+  'return an agentId immediately and run the subagent in the background — where its result can never reach ' +
+  'you, because this run ends the moment you end your turn. Pass it on every call, and use the result the ' +
+  'tool returns before moving on. Never end your turn to wait for a notification, a poll, a background ' +
+  'agent or another process: the run ends with your turn, any work still in flight is killed, and the stage ' +
+  'is recorded as failed however much it cost. If you cannot finish everything, do what you can and report ' +
+  'the rest as known issues in your submission tool call, which is the only thing that ends this stage ' +
+  'successfully.';
 
 function repoMapSection(map: string | undefined): string | undefined {
   if (!map) return undefined;

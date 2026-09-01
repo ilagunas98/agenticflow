@@ -129,13 +129,16 @@ describe('context assembly: claude/contextAssembly.ts', () => {
   });
 
   /**
-   * loop-0005's Implementation stage launched Part A and Part B as *background*
-   * agents, announced it would wait for their notifications, and ended its
-   * turn. A stage is one non-interactive query(), so the run ended there: both
-   * subagents were killed mid-exploration having written nothing, the
-   * submission tool was never called, and $0.97 bought an empty diff. The
-   * prompt had said only "delegate via the Agent tool", which does not
-   * distinguish awaiting a result from parking on a notification.
+   * loop-0005's Implementation stage launched Part A and Part B via the Agent
+   * tool, announced it would wait for their notifications, and ended its turn —
+   * twice, for two 0-byte diffs. A stage is one non-interactive query(), so the
+   * run ends with the turn and the notification can never arrive.
+   *
+   * Both calls passed only description/subagent_type/prompt: the model never
+   * asked for background execution. `AgentInput.run_in_background` *defaults*
+   * to true. So the instruction has to name the parameter — an instruction to
+   * avoid background agents, given a tool that backgrounds by default, is not
+   * actionable.
    */
   describe('single-turn delegation', () => {
     it('tells both writing stages that ending a turn ends the run', async () => {
@@ -144,8 +147,9 @@ describe('context assembly: claude/contextAssembly.ts', () => {
 
       for (const prompt of [implementation.systemPromptAppend, bugfix.systemPrompt.join('')]) {
         expect(prompt).toContain('You get exactly one turn');
-        expect(prompt).toContain('Never launch a background or async agent');
-        expect(prompt).toContain('never end your turn to wait for a notification');
+        // Naming the parameter is the load-bearing half: it defaults to true.
+        expect(prompt).toContain('`run_in_background: false`');
+        expect(prompt).toContain('Never end your turn to wait for a notification');
       }
     });
 
