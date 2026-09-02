@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ClaudeClient, type QueryFn } from '../src/claude/client.js';
+import { ClaudeClient, ClaudeQueryFailedError, type QueryFn } from '../src/claude/client.js';
 import {
   buildReleaseNotes,
   formatReleaseNotes,
@@ -49,6 +49,25 @@ function systemInit(sessionId: string, cwd: string) {
     slash_commands: [],
     output_style: 'default',
     agents: [],
+  } as any;
+}
+
+/** A result message with a non-success subtype, which ClaudeClient.run() turns into ClaudeQueryFailedError. */
+function resultFailure(sessionId: string, subtype: string) {
+  return {
+    type: 'result',
+    subtype,
+    session_id: sessionId,
+    total_cost_usd: 0.005,
+    num_turns: 3,
+    result: '',
+    duration_ms: 1,
+    duration_api_ms: 1,
+    is_error: true,
+    uuid: 'result-fail',
+    permission_denials: [],
+    errors: [`Hit ${subtype}`],
+    usage: {},
   } as any;
 }
 
@@ -201,5 +220,87 @@ describe('release notes: claude/releaseNotesGenerator.ts', () => {
 
     expect(notes.generated).toBe(false);
     expect(notes.markdown).toContain('Add a suggestion inbox');
+  });
+
+  // ---- SDK-reported non-success result (turn-cap stand-in for "timeout") ----
+  // There is no wall-clock timeout in ClaudeClient.run(); the closest real
+  // analogue is the SDK reporting a non-success result subtype like
+  // 'error_max_turns'. This test uses that subtype as a stand-in for "timeout".
+
+  it('rejects with ClaudeQueryFailedError on a non-success SDK result', async () => {
+    const generator = new ReleaseNotesGenerator(
+      new ClaudeClient(async function* ({ options }) {
+        yield systemInit('fail-turns', options?.cwd ?? '');
+        yield resultFailure('fail-turns', 'error_max_turns');
+      } as QueryFn),
+    );
+
+    await expect(
+      generator.generate({ repoPath: process.cwd(), commits: COMMITS, diffStat: '' }),
+    ).rejects.toThrow(ClaudeQueryFailedError);
+  });
+
+  it('falls back to the commit list on a non-success SDK result via buildReleaseNotes', async () => {
+    // Stands in for "timeout" since no wall-clock timeout exists in ClaudeClient.run().
+    const generator = new ReleaseNotesGenerator(
+      new ClaudeClient(async function* ({ options }) {
+        yield systemInit('fail-turns', options?.cwd ?? '');
+        yield resultFailure('fail-turns', 'error_max_turns');
+      } as QueryFn),
+    );
+
+    const notes = await buildReleaseNotes({ repoPath: process.cwd(), commits: COMMITS, diffStat: '' }, generator);
+
+    expect(notes.generated).toBe(false);
+    expect(notes.markdown).toContain('Add a suggestion inbox');
+    expect(notes.markdown).toContain('Fix the review gate rewind');
+  });
+
+  // ---- "never throws" property test ----
+
+  it.each([
+    {
+      name: 'thrown error',
+      makeGenerator: () =>
+        new ReleaseNotesGenerator(
+          new ClaudeClient(async function* () {
+            throw new Error('SDK exploded');
+          } as QueryFn),
+        ),
+    },
+    {
+      name: 'ends without tool call',
+      makeGenerator: () =>
+        new ReleaseNotesGenerator(
+          new ClaudeClient(async function* ({ options }) {
+            yield systemInit('no-tool', options?.cwd ?? '');
+            yield resultSuccess('no-tool');
+          } as QueryFn),
+        ),
+    },
+    {
+      name: 'SDK non-success result (error_max_turns)',
+      makeGenerator: () =>
+        new ReleaseNotesGenerator(
+          // Stands in for "timeout" since no wall-clock timeout exists in ClaudeClient.run().
+          new ClaudeClient(async function* ({ options }) {
+            yield systemInit('fail', options?.cwd ?? '');
+            yield resultFailure('fail', 'error_max_turns');
+          } as QueryFn),
+        ),
+    },
+    {
+      name: 'no generator registered',
+      makeGenerator: () => undefined,
+    },
+  ])('buildReleaseNotes never throws: $name', async ({ makeGenerator }) => {
+    const generator = makeGenerator();
+    // Must resolve, not reject.
+    const notes = await buildReleaseNotes(
+      { repoPath: process.cwd(), commits: COMMITS, diffStat: '' },
+      generator,
+    );
+    expect(notes.generated).toBe(false);
+    expect(notes.markdown.length).toBeGreaterThan(0);
   });
 });
