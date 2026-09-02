@@ -4,6 +4,7 @@ import { evaluateHighUsage, getPlanUsage, type HighUsageBreach } from '../../cla
 import { readSpendLedger } from '../../claude/spendLedger.js';
 import { readStageTokenEstimates } from '../../claude/tokenEstimates.js';
 import { config } from '../../config.js';
+import { getAutonomousModeState } from '../../orchestrator/autonomousMode.js';
 import {
   applyReview,
   completeStageStub,
@@ -35,12 +36,16 @@ const startLoopBody = z.union([
     ideationEntryId: z.string().min(1),
     schedule: scheduleTriggerInputSchema.optional(),
     acknowledgeRisks: z.boolean().optional(),
+    // Loop-scoped opt-in for Autonomous Mode (orchestrator/autonomousMode.ts).
+    // Passed straight through to startLoop's LoopLifecycleStartInput.
+    autonomous: z.boolean().optional(),
   }),
   z.object({
     title: z.string().min(1),
     ideaMarkdown: z.string().min(1),
     schedule: scheduleTriggerInputSchema.optional(),
     acknowledgeRisks: z.boolean().optional(),
+    autonomous: z.boolean().optional(),
   }),
 ]);
 
@@ -187,13 +192,22 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
     const autoAdvance = getAutoAdvancePolicy().enabled;
     if (!state) {
       reply.code(404);
-      return { state: null, history: [], resumable: { resumable: false }, spend: {}, tokenEstimates: {}, autoAdvance };
+      return {
+        state: null,
+        history: [],
+        resumable: { resumable: false },
+        spend: {},
+        tokenEstimates: {},
+        autoAdvance,
+        autonomous: false,
+      };
     }
-    const [history, resumable, spend, stageEstimates] = await Promise.all([
+    const [history, resumable, spend, stageEstimates, autonomousState] = await Promise.all([
       readHistory(id),
       getResumableInfo(id),
       readSpendLedger(id),
       readStageTokenEstimates(id, state.currentLoopId),
+      state.currentLoopId ? getAutonomousModeState(id, state.currentLoopId) : Promise.resolve(undefined),
     ]);
     const tokenEstimates: Record<string, { estimatedTokens: number; rationale: string }> = {};
     for (const est of stageEstimates) {
@@ -202,7 +216,16 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
         rationale: est.rationale,
       };
     }
-    return { state, history, resumable, spend, tokenEstimates, autoAdvance };
+    return {
+      state,
+      history,
+      resumable,
+      spend,
+      tokenEstimates,
+      autoAdvance,
+      autonomous: autonomousState?.enabled ?? false,
+      ...(autonomousState ? { autonomousUpdatedAt: autonomousState.updatedAt, autonomousUpdatedBy: autonomousState.updatedBy } : {}),
+    };
   });
 
   app.post('/:id/loops', async (request, reply) => {

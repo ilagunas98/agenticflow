@@ -41,7 +41,16 @@ export type PipelineEventType =
   // Terminal for this projectId. Published immediately BEFORE the directory is
   // removed, while subscribers are still attached, so open tabs can close their
   // own EventSource; the bus then drops every listener for the id.
-  | 'project_deleted';
+  | 'project_deleted'
+  // Autonomous Mode (orchestrator/autonomousMode.ts) — the human-facing toggle
+  // (PUT /:id/autonomous) publishes this after the loop-scoped flag is
+  // persisted. Payload: `{ enabled: boolean, updatedBy: 'human' | 'system' }`.
+  | 'autonomous_mode_changed'
+  // Autonomous Mode's GitHub PR integration (orchestrator/autonomousPullRequest.ts),
+  // published after an autonomous loop's commit+push+open/find-PR sequence
+  // finishes (success or failure) — the PR counterpart to `remote_push`.
+  // Payload: `{ ok: boolean, url?: string, number?: number, branch?: string, base?: string, error?: string }`.
+  | 'pull_request_opened';
 
 export interface PipelineEvent {
   type: PipelineEventType;

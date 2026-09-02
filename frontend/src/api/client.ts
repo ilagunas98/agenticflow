@@ -324,6 +324,24 @@ export interface GitRemoteConfig {
     /** The auto-commit made just before this push, when there was loose work to capture. */
     committed?: { sha: string; message: string; fileCount: number };
   };
+  /**
+   * Outcome of the most recent Autonomous Mode pull-request attempt
+   * (orchestrator/autonomousPullRequest.ts) — the PR counterpart to
+   * `lastPush`. Overwritten by each autonomous loop's attempt; a specific
+   * loop's own PR link, once opened, also survives on that loop's
+   * `loop.json` (`pullRequest`), since this field gets replaced by the next
+   * autonomous loop's attempt.
+   */
+  lastPullRequest?: {
+    at: string;
+    ok: boolean;
+    url?: string;
+    number?: number;
+    branch: string;
+    base: string;
+    trigger: 'loop_completed';
+    error?: string;
+  };
 }
 
 export interface RemoteStatus {
@@ -472,6 +490,11 @@ export interface StateAndHistory {
   tokenEstimates: Record<string, StageTokenEstimate>;
   /** Server-wide: does a review decision chain straight into the next stage? */
   autoAdvance: boolean;
+  /** Loop-scoped Autonomous Mode flag (orchestrator/autonomousMode.ts) for the current loop. False when no loop is active. */
+  autonomous: boolean;
+  /** Present only once a record exists — i.e. the flag was set at least once for this loop. */
+  autonomousUpdatedAt?: string;
+  autonomousUpdatedBy?: 'human' | 'system';
 }
 
 export type IdeationSource = 'human' | 'suggestion';
@@ -676,6 +699,16 @@ export interface ScheduleInfo {
   usageHint?: { utilization: number | null; resetsAt: string | null };
 }
 
+// --- Autonomous Mode (orchestrator/autonomousMode.ts) — mirrors
+// projects/schemas.ts's autonomousModeStateSchema exactly. Loop-scoped: set
+// via `POST /:id/loops`'s `autonomous` flag, read back on `GET /:id/state`,
+// and toggled off (never on) via `PUT /:id/autonomous`.
+export interface AutonomousModeState {
+  enabled: boolean;
+  updatedAt: string;
+  updatedBy: 'human' | 'system';
+}
+
 export const api = {
   health: () => request<{ status: string }>('/health'),
 
@@ -702,13 +735,25 @@ export const api = {
 
   getState: (id: string) => request<StateAndHistory>(`/api/projects/${id}/state`),
   /**
+   * Autonomous Mode's human-facing toggle — `PUT /:id/autonomous`. Only ever
+   * used to turn it *off*; it's opted into at loop start (`startLoop`'s
+   * `autonomous` flag) instead. 404s when the project has no active loop.
+   */
+  setAutonomousMode: (id: string, enabled: boolean) =>
+    request<AutonomousModeState>(`/api/projects/${id}/autonomous`, {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    }),
+  /**
    * Either promote an existing ideation entry, or supply a fresh idea inline.
    * `acknowledgeRisks: true` resubmits past a 409 `high_usage_warning` from a
    * prior call with the same input.
    */
   startLoop: (
     id: string,
-    input: { ideationEntryId: string } | { title: string; ideaMarkdown: string },
+    input:
+      | { ideationEntryId: string; autonomous?: boolean }
+      | { title: string; ideaMarkdown: string; autonomous?: boolean },
     opts: { acknowledgeRisks?: boolean; schedule?: ScheduleTrigger } = {},
   ) =>
     request<PipelineState>(`/api/projects/${id}/loops`, {

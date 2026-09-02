@@ -14,6 +14,7 @@ const SECTIONS = [
   { id: 'retention', label: 'Artifact retention' },
   { id: 'scheduling', label: 'Scheduling a stage' },
   { id: 'usage', label: 'Usage limits and retries' },
+  { id: 'autonomous-mode', label: 'Autonomous Mode' },
   { id: 'workspace', label: 'Where stages can write' },
 ];
 
@@ -1000,6 +1001,110 @@ export function HelpPage() {
                       Turns off the meters — and, because the warnings read the same signal, the high-usage warnings
                       with them.
                     </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="help-section" id="autonomous-mode">
+            <h2>Autonomous Mode</h2>
+            <p>
+              A per-loop opt-in that turns the pipeline unattended end to end: instead of stopping at every review
+              gate for you to decide, the loop approves its own plan, its own agent team, and its own implementation,
+              and finishes by opening a <strong>pull request</strong> instead of leaving committed work sitting on
+              the branch you push to directly. It&apos;s the answer to &ldquo;I trust this loop, let it run&rdquo; —
+              for the loops where that&apos;s true.
+            </p>
+            <p>
+              Turn it on when you start a loop — the <strong>Autonomous mode</strong> checkbox next to{' '}
+              <strong>Build it now</strong> on the Submit page, and next to <strong>Start loop</strong> on each
+              idea in the ideation inbox. It&apos;s a decision per loop, not a project-wide setting: a project can
+              run some loops attended and others unattended.
+            </p>
+
+            <h3>What actually happens at each gate</h3>
+            <p>
+              A gate is still reached exactly the way it always is — Planning, Agent Design and Implementation each
+              run and stop at their review stage. The difference is what happens next: the app itself approves the
+              gate on your behalf, a few seconds after it opens, the same way a human clicking{' '}
+              <strong>Approve</strong> would. You can still act first — open the review page and decide manually,
+              and your decision wins the race. This is best-effort, not a guarantee: the automatic approval runs in
+              the background and there is a small window where both could happen close together, which the server
+              already tolerates (the second decision on an already-decided gate is simply a no-op).
+            </p>
+
+            <h3>The one thing that pauses it</h3>
+            <p>
+              Before auto-approving a gate, the app checks the same plan-usage signal the{' '}
+              <a href="#usage">high-usage warning</a> uses. If either window is at or above the usual threshold, the
+              gate is <em>not</em> approved immediately — instead the approval is recorded and its next stage is
+              deferred with a scheduled task, the same mechanism described in{' '}
+              <a href="#scheduling">Scheduling a stage</a>, timed to the next window reset. Once that window rolls
+              over, the deferred stage starts on its own. Nothing here waits for you to notice or act; that&apos;s
+              the point of a pause that&apos;s meant to be unattended too.
+            </p>
+
+            <h3>Ending in a pull request, not a push</h3>
+            <p>
+              A normal loop&apos;s auto-push (if the project has one configured) publishes straight to the branch
+              you push to. An autonomous loop instead commits its work to a new branch (
+              <span className="mono">autonomous/&lt;loopId&gt;</span>) and opens a pull request against your
+              configured branch — so a human still reviews the actual code change, just as a PR on GitHub rather
+              than as a gate in this app. The PR link appears prominently on the project page when the loop that
+              opened it just closed, and persists on the <strong>Git remote</strong> panel (next to the ordinary
+              push status) and on that loop&apos;s own permanent record afterwards.
+            </p>
+            <p className="callout-info">
+              <strong>This needs one more thing than a plain push does.</strong> Opening a pull request calls
+              GitHub&apos;s API to create it, which needs a token scoped for that — not just the{' '}
+              <Code>Contents: Read and write</Code> permission a push uses. For a fine-grained token, also grant{' '}
+              <strong>Pull requests: Read and write</strong>; for a classic token, the <Code>repo</Code> scope
+              already covers it. See <a href="#setup">Connect a project to GitHub</a> for where the token is
+              configured. Without that scope (or without a token/auto-push configured at all, or on a remote that
+              isn&apos;t github.com), the loop still closes — it just falls back to an ordinary push instead of a
+              PR, and that fallback is recorded exactly like a failed PR attempt would be.
+            </p>
+
+            <h3>Turning it off</h3>
+            <p>
+              The project page shows an <strong>Autonomous</strong> badge and a <strong>Turn off autonomous
+              mode</strong> control whenever the current loop has it on. Turning it off only affects gates from that
+              point forward — a gate already auto-approved stays approved — and asks you to confirm, since it
+              changes how the rest of a loop already in flight behaves.
+            </p>
+
+            <div className="help-table-wrap">
+              <table className="help-table">
+                <thead>
+                  <tr>
+                    <th>Setting</th>
+                    <th>Default</th>
+                    <th>What it does</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <span className="mono">AUTONOMOUS_MODE_ENABLED</span>
+                    </td>
+                    <td>
+                      <span className="mono">true</span>
+                    </td>
+                    <td>
+                      Kill switch for the automatic gate-approval and automatic pull-request behavior only, exactly
+                      like <span className="mono">SCHEDULER_ENABLED</span>. A loop can still be marked autonomous
+                      with this off; nothing fires, and its gates wait for you like any other loop&apos;s.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <span className="mono">USAGE_HIGH_UTILIZATION_PCT</span>
+                    </td>
+                    <td>
+                      <span className="mono">90</span>
+                    </td>
+                    <td>The same threshold the high-usage warning uses, reused here to decide when to pause.</td>
                   </tr>
                 </tbody>
               </table>

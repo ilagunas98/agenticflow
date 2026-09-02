@@ -119,6 +119,7 @@ function EntryCard({
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(entry.title);
   const [body, setBody] = useState(entry.body);
+  const [autonomous, setAutonomous] = useState(false);
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['ideation', projectId] });
@@ -139,7 +140,7 @@ function EntryCard({
   });
 
   const promote = useMutation({
-    mutationFn: () => api.startLoop(projectId, { ideationEntryId: entry.id }),
+    mutationFn: () => api.startLoop(projectId, { ideationEntryId: entry.id, autonomous }),
     onSuccess: () => {
       invalidate();
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -185,6 +186,19 @@ function EntryCard({
           </button>
         )}
       </div>
+
+      {isPending && !editing && (
+        <>
+          <label className="checkbox-pill" style={{ alignSelf: 'flex-start' }}>
+            <input type="checkbox" checked={autonomous} onChange={(e) => setAutonomous(e.target.checked)} />
+            Autonomous mode
+          </label>
+          <p className="field-hint" style={{ margin: 0 }}>
+            Approves every review gate automatically; only pauses if plan usage is high. Ends in a pull request
+            instead of a review queue. <Link to="/help#autonomous-mode" className="help-link">Learn more →</Link>
+          </p>
+        </>
+      )}
 
       {editing ? (
         <>

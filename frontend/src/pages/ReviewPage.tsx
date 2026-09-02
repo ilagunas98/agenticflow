@@ -443,11 +443,23 @@ export function ReviewPage() {
     return <Navigate to={`/projects/${projectId}`} replace />;
   }
 
+  const autonomous = stateQuery.data?.autonomous ?? false;
+
   return (
     <div className="page-narrow">
       <Link to={`/projects/${projectId}`} className="back-link">
         &larr; Back to project
       </Link>
+      {/* Best-effort UX only: the backend can auto-approve this same gate in
+          the background while this page is open (Autonomous Mode's
+          triggerAutonomousReview), and that race is expected and already
+          tolerated server-side — this banner is just advance notice. */}
+      {autonomous && (
+        <p className="callout-info section">
+          This loop is in Autonomous Mode — this gate will be approved automatically unless plan usage is high. You
+          can still decide manually before it does.
+        </p>
+      )}
       {state.currentStage === 'PLAN_REVIEW' && <PlanReview projectId={projectId} loopId={state.currentLoopId} />}
       {state.currentStage === 'AGENT_DESIGN_REVIEW' && <AgentDesignReview projectId={projectId} loopId={state.currentLoopId} />}
       {state.currentStage === 'IMPLEMENTATION_REVIEW' && <ImplementationReview projectId={projectId} loopId={state.currentLoopId} />}

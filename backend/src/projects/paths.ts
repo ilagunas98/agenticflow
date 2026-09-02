@@ -77,6 +77,15 @@ export function loopSummaryPath(projectId: string, loopId: string): string {
   return path.join(loopDir(projectId, loopId), 'loop.json');
 }
 
+/**
+ * Autonomous Mode's per-loop flag (orchestrator/autonomousMode.ts). Loop-scoped
+ * by design — sibling to `idea.md`/`loop.json` — so it is pruned for free when
+ * `retention.ts` removes an old loop directory.
+ */
+export function loopAutonomousPath(projectId: string, loopId: string): string {
+  return path.join(loopDir(projectId, loopId), 'autonomous.json');
+}
+
 export function planDir(projectId: string, loopId: string): string {
   return path.join(loopDir(projectId, loopId), 'plan');
 }

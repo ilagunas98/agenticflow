@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -26,7 +26,7 @@ import {
   tokenTotals,
   formatTokens,
 } from '../lib/pipelineMetrics';
-import { useProjectEvents } from '../api/useProjectEvents';
+import { useProjectEvents, type PipelineEvent } from '../api/useProjectEvents';
 import { StageTimeline } from '../components/StageTimeline';
 import { StatusBadge } from '../components/StatusBadge';
 import { LiveOutputStream } from '../components/LiveOutputStream';
@@ -127,6 +127,159 @@ function SpendSummary({
   );
 }
 
+/**
+ * Autonomous Mode's confirm-gated "turn it off" control. Mirrors
+ * `RetrySuggestionPanel`'s pattern exactly (a two-step confirm whose commit
+ * button stays disabled until an explicit risk-acknowledgement checkbox is
+ * ticked) rather than the plainer two-click confirm `RetentionPanel`/
+ * `RemotePanel`'s detach use — turning this off changes how the rest of the
+ * loop behaves, which is closer to "consequential" than "destructive but
+ * undoable".
+ */
+function AutonomousModeCard({
+  projectId,
+  updatedAt,
+}: {
+  projectId: string;
+  updatedAt?: string;
+}) {
+  const queryClient = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+  const [acknowledged, setAcknowledged] = useState(false);
+
+  const turnOff = useMutation({
+    mutationFn: () => api.setAutonomousMode(projectId, false),
+    onSuccess: () => {
+      setConfirming(false);
+      setAcknowledged(false);
+      void queryClient.invalidateQueries({ queryKey: ['state', projectId] });
+    },
+  });
+
+  return (
+    <div className="card stack" style={{ borderColor: 'var(--border-accent)' }}>
+      <div>
+        <strong>Autonomous Mode is on for this loop.</strong>
+        <p className="field-hint" style={{ margin: '4px 0 0' }}>
+          Every remaining review gate in this loop approves itself automatically unless plan usage is high, and the
+          loop ends in a pull request instead of a review queue.{' '}
+          <Link to="/help#autonomous-mode" className="help-link">
+            How this works →
+          </Link>
+        </p>
+        {updatedAt && (
+          <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
+            Turned on {new Date(updatedAt).toLocaleString()}
+          </p>
+        )}
+      </div>
+      {!confirming ? (
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          style={{ alignSelf: 'flex-start' }}
+          onClick={() => setConfirming(true)}
+        >
+          Turn off autonomous mode
+        </button>
+      ) : (
+        <div className="stack" style={{ gap: 8 }}>
+          <label className="checkbox-pill" style={{ alignSelf: 'flex-start' }}>
+            <input type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} />
+            I understand the remaining review gates in this loop will wait for me instead of approving themselves
+          </label>
+          <div className="row">
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              disabled={!acknowledged || turnOff.isPending}
+              onClick={() => turnOff.mutate()}
+            >
+              {turnOff.isPending ? 'Turning off…' : 'Yes, turn off'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={turnOff.isPending}
+              onClick={() => {
+                setConfirming(false);
+                setAcknowledged(false);
+              }}
+            >
+              Keep it on
+            </button>
+          </div>
+        </div>
+      )}
+      {turnOff.isError && <p className="callout-error">{(turnOff.error as Error).message}</p>}
+    </div>
+  );
+}
+
+/**
+ * Autonomous Mode ends a loop in a pull request rather than a push, and that
+ * is easy to miss buried in the Git remote panel further down the page. This
+ * surfaces the most recent `pull_request_opened` event from the page's own
+ * SSE buffer prominently near the top instead — that event is only ever
+ * published for an autonomous loop's PR attempt (see
+ * `orchestrator/autonomousPullRequest.ts`), so its presence here already
+ * implies the just-closed loop was autonomous even though `loop_completed`'s
+ * own payload (`LoopSummary`) doesn't carry that flag.
+ */
+function AutonomousPrBanner({ events }: { events: PipelineEvent[] }) {
+  const [dismissedTs, setDismissedTs] = useState<string | null>(null);
+
+  const latest = useMemo(() => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i]!.type === 'pull_request_opened') return events[i]!;
+    }
+    return undefined;
+  }, [events]);
+
+  if (!latest || latest.ts === dismissedTs) return null;
+  const data = latest.data as
+    | { ok: boolean; url?: string; number?: number; branch?: string; base?: string; error?: string }
+    | undefined;
+  if (!data) return null;
+
+  return (
+    <div className={data.ok ? 'callout-info' : 'callout-error'} style={{ marginBottom: 'var(--space-4)' }}>
+      <div className="spread" style={{ alignItems: 'flex-start', gap: 'var(--space-3)' }}>
+        <div>
+          {data.ok ? (
+            <>
+              Autonomous loop <span className="mono">{latest.loopId}</span> finished and opened{' '}
+              {data.url ? (
+                <a href={data.url} target="_blank" rel="noreferrer">
+                  pull request {data.number ? `#${data.number}` : ''}
+                </a>
+              ) : (
+                'a pull request'
+              )}
+              {data.branch ? (
+                <>
+                  {' '}
+                  (<span className="mono">{data.branch}</span> → <span className="mono">{data.base}</span>)
+                </>
+              ) : null}
+              . Review it there instead of a review-queue gate.
+            </>
+          ) : (
+            <>
+              Autonomous loop <span className="mono">{latest.loopId}</span> finished, but opening its pull request
+              failed: {data.error ?? 'unknown error'}. The commits are still on the{' '}
+              <span className="mono">{data.branch}</span> branch — see the Git remote panel below.
+            </>
+          )}
+        </div>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDismissedTs(latest.ts)}>
+          Dismiss
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function ProjectDetailPage() {
   const { id } = useParams<{ id: string }>();
   const queryClient = useQueryClient();
@@ -182,6 +335,8 @@ export function ProjectDetailPage() {
   const spend = stateQuery.data?.spend ?? {};
   const tokenEstimates = stateQuery.data?.tokenEstimates ?? {};
   const autoAdvance = stateQuery.data?.autoAdvance ?? false;
+  const autonomous = stateQuery.data?.autonomous ?? false;
+  const autonomousUpdatedAt = stateQuery.data?.autonomousUpdatedAt;
 
   const canStartStage =
     state && CLAUDE_STAGES.includes(state.currentStage) && STARTABLE_STATUSES.has(state.currentStatus);
@@ -231,6 +386,8 @@ export function ProjectDetailPage() {
         &larr; All projects
       </Link>
 
+      <AutonomousPrBanner events={events} />
+
       <div className="page-header">
         <div style={{ minWidth: 0 }}>
           <h1>{project.name}</h1>
@@ -253,6 +410,14 @@ export function ProjectDetailPage() {
                   title="Approving a gate starts the next stage automatically. Gates themselves are never auto-approved."
                 >
                   Auto-advance
+                </span>
+              )}
+              {autonomous && (
+                <span
+                  className="badge badge-violet"
+                  title="This loop's review gates approve themselves automatically unless plan usage is high, and it ends in a pull request."
+                >
+                  Autonomous
                 </span>
               )}
               <StatusBadge status={state.currentStatus} />
@@ -386,6 +551,12 @@ export function ProjectDetailPage() {
       )}
       {hasFailed && !resumable?.resumable && resumable?.reason && (
         <p className="callout-info">Can&apos;t resume: {resumable.reason}</p>
+      )}
+
+      {autonomous && (
+        <div className="section">
+          <AutonomousModeCard projectId={projectId} updatedAt={autonomousUpdatedAt} />
+        </div>
       )}
 
       <RetrySuggestionPanel projectId={projectId} />

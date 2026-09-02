@@ -165,6 +165,16 @@ const envSchema = z.object({
   // from `dueAt`, so it applies only to the deadline path — the capacity
   // signal has no "overdue since" instant to measure from.
   SCHEDULER_MAX_OVERDUE_MS: z.coerce.number().int().positive().default(86400000),
+  // --- Autonomous Mode (orchestrator/autonomousMode.ts,
+  // orchestrator/orchestrator.ts's triggerAutonomousReview /
+  // triggerAutonomousPullRequest). Kill switch on the automatic-approval and
+  // automatic-PR behavior only, exactly like SCHEDULER_ENABLED/
+  // RETENTION_ENABLED/AUTO_PUSH_ENABLED — a loop can still be *marked*
+  // autonomous (and a human can still toggle it) with this off; nothing fires.
+  AUTONOMOUS_MODE_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
 });
 
 const parsed = envSchema.parse(process.env);
@@ -212,6 +222,7 @@ export const config = {
   schedulerPollIntervalMs: parsed.SCHEDULER_POLL_INTERVAL_MS,
   schedulerFallbackBufferMs: parsed.SCHEDULER_FALLBACK_BUFFER_MS,
   schedulerMaxOverdueMs: parsed.SCHEDULER_MAX_OVERDUE_MS,
+  autonomousModeEnabled: parsed.AUTONOMOUS_MODE_ENABLED,
 } as const;
 
 export type AppConfig = typeof config;

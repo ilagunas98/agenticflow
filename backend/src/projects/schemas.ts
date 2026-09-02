@@ -69,6 +69,26 @@ export const gitRemoteConfigSchema = z.object({
         .optional(),
     })
     .optional(),
+  /**
+   * Outcome of the most recent Autonomous Mode pull-request attempt
+   * (orchestrator/autonomousPullRequest.ts) — the PR counterpart to
+   * `lastPush`. Overwritten by each autonomous loop's PR attempt, so a
+   * human wanting a permanent per-loop record should look at that loop's
+   * own `loop.json` (`LoopSummary.pullRequest`) instead. Optional so
+   * pre-existing project.json files without this field still parse.
+   */
+  lastPullRequest: z
+    .object({
+      at: z.string(),
+      ok: z.boolean(),
+      url: z.string().optional(),
+      number: z.number().optional(),
+      branch: z.string(),
+      base: z.string(),
+      trigger: z.literal('loop_completed'),
+      error: z.string().optional(),
+    })
+    .optional(),
 });
 export type GitRemoteConfig = z.infer<typeof gitRemoteConfigSchema>;
 
@@ -473,3 +493,15 @@ export const scheduleRunLogSchema = z.object({
   error: z.string().optional(),
 });
 export type ScheduleRunLog = z.infer<typeof scheduleRunLogSchema>;
+
+// --- Autonomous Mode (orchestrator/autonomousMode.ts) ---
+// A per-loop opt-in flag, persisted at `loops/<loopId>/autonomous.json`.
+// Loop-scoped by design (sibling to the per-loop `idea.md`/`loop.json`), so it
+// gets pruned for free when retention.ts removes an old loop directory.
+
+export const autonomousModeStateSchema = z.object({
+  enabled: z.boolean(),
+  updatedAt: z.string(),
+  updatedBy: z.enum(['human', 'system']),
+});
+export type AutonomousModeState = z.infer<typeof autonomousModeStateSchema>;

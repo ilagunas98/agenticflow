@@ -29,6 +29,11 @@ export type PipelineEventType =
   | 'schedule_cancelled'
   | 'schedule_fired'
   | 'retry_suggested'
+  // Autonomous Mode (orchestrator/autonomousMode.ts, orchestrator/autonomousPullRequest.ts).
+  // Type-level plumbing only here; UI handling lives with the autonomous-mode
+  // frontend work. Payload shapes mirror events/bus.ts exactly.
+  | 'autonomous_mode_changed'
+  | 'pull_request_opened'
   // Terminal for this project: the directory is gone by the time it arrives.
   | 'project_deleted';
 
@@ -125,6 +130,58 @@ export function useProjectEvents(projectId: string | undefined) {
       ) {
         void queryClient.invalidateQueries({ queryKey: ['schedule', projectId] });
       }
+      // The human-facing toggle (or, in principle, a system actor) just
+      // changed this loop's Autonomous Mode flag — patch the already-cached
+      // `GET /:id/state` response in place rather than a full refetch, mirroring
+      // how remote_push/retention_pruned below only invalidate what they touch.
+      if (event.type === 'autonomous_mode_changed') {
+        const payload = event.data as { enabled: boolean; updatedBy: 'human' | 'system' } | undefined;
+        if (payload) {
+          queryClient.setQueryData(['state', projectId], (prev: unknown) => {
+            if (!prev || typeof prev !== 'object') return prev;
+            return {
+              ...prev,
+              autonomous: payload.enabled,
+              autonomousUpdatedAt: event.ts,
+              autonomousUpdatedBy: payload.updatedBy,
+            };
+          });
+        }
+      }
+      // An autonomous loop's commit+push+open-PR attempt finished (success or
+      // failure) — the PR counterpart to remote_push. Patch the cached remote
+      // info's `lastPullRequest` in place so RemotePanel and ProjectDetailPage's
+      // prominent PR link re-render without a full refetch.
+      if (event.type === 'pull_request_opened') {
+        const payload = event.data as
+          | { ok: boolean; url?: string; number?: number; branch?: string; base?: string; error?: string }
+          | undefined;
+        if (payload) {
+          queryClient.setQueryData(['remote', projectId], (prev: unknown) => {
+            if (!prev || typeof prev !== 'object' || !('configured' in prev) || !(prev as { configured: boolean }).configured) {
+              return prev;
+            }
+            const info = prev as { configured: true; remote: Record<string, unknown>; status: unknown };
+            return {
+              ...info,
+              remote: {
+                ...info.remote,
+                lastPullRequest: {
+                  at: event.ts,
+                  ok: payload.ok,
+                  url: payload.url,
+                  number: payload.number,
+                  branch: payload.branch ?? '',
+                  base: payload.base ?? '',
+                  trigger: 'loop_completed',
+                  error: payload.error,
+                },
+              },
+            };
+          });
+        }
+        void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      }
     };
 
     const types: PipelineEventType[] = [
@@ -145,6 +202,8 @@ export function useProjectEvents(projectId: string | undefined) {
       'schedule_cancelled',
       'schedule_fired',
       'retry_suggested',
+      'autonomous_mode_changed',
+      'pull_request_opened',
     ];
     for (const type of types) source.addEventListener(type, handle);
 

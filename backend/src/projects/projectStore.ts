@@ -192,6 +192,36 @@ export async function recordRemotePush(
   return updated;
 }
 
+/**
+ * Records the outcome of an Autonomous Mode PR attempt
+ * (orchestrator/autonomousPullRequest.ts) — mirrors `recordRemotePush`
+ * exactly: re-read project.json immediately before writing it back (rather
+ * than trusting a `Project` the caller fetched earlier), and re-scrub
+ * `error` here too so a caller that forgets can never land a credential in
+ * project.json.
+ */
+export async function recordPullRequest(
+  projectId: string,
+  lastPullRequest: NonNullable<GitRemoteConfig['lastPullRequest']>,
+): Promise<Project> {
+  const project = await getProject(projectId);
+  if (!project.remote) {
+    throw new ProjectRemoteNotConfiguredError(projectId);
+  }
+  const scrubbedLastPullRequest = {
+    ...lastPullRequest,
+    error: lastPullRequest.error
+      ? scrubSecrets(lastPullRequest.error, project.remote.tokenEnvVar)
+      : lastPullRequest.error,
+  };
+  const updated: Project = {
+    ...project,
+    remote: { ...project.remote, lastPullRequest: scrubbedLastPullRequest },
+  };
+  await saveProject(updated);
+  return updated;
+}
+
 export async function listProjects(): Promise<Project[]> {
   const root = paths.projectsRoot();
   if (!(await pathExists(root))) return [];

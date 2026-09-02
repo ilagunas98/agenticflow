@@ -97,6 +97,7 @@ export function SubmitFeaturePage() {
   const [pickedId, setPickedId] = useState(searchParams.get('project') ?? '');
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
+  const [autonomous, setAutonomous] = useState(false);
 
   const projects = projectsQuery.data ?? [];
   // Derived rather than an effect: the list refetches every 5s, so a
@@ -112,7 +113,7 @@ export function SubmitFeaturePage() {
 
   const build = useMutation({
     mutationFn: (opts: { acknowledgeRisks?: boolean; schedule?: ScheduleTrigger } = {}) =>
-      api.startLoop(projectId, { title, ideaMarkdown: body }, opts),
+      api.startLoop(projectId, { title, ideaMarkdown: body, autonomous }, opts),
     onSuccess: () => {
       invalidate(projectId);
       navigate(`/projects/${projectId}`);
@@ -208,6 +209,14 @@ export function SubmitFeaturePage() {
                   ), so it can&apos;t start another right now. You can still queue this for when it frees up.
                 </p>
               )}
+              <label className="checkbox-pill" style={{ alignSelf: 'flex-start' }}>
+                <input type="checkbox" checked={autonomous} onChange={(e) => setAutonomous(e.target.checked)} />
+                Autonomous mode
+              </label>
+              <p className="field-hint" style={{ margin: 0 }}>
+                Approves every review gate automatically; only pauses if plan usage is high. Ends in a pull request
+                instead of a review queue. <Link to="/help#autonomous-mode" className="help-link">Learn more →</Link>
+              </p>
               <div className="row">
                 <button
                   type="button"

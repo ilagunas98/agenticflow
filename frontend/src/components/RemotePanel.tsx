@@ -146,6 +146,37 @@ function LastPush({ lastPush }: { lastPush: NonNullable<GitRemoteConfig['lastPus
   );
 }
 
+/**
+ * Autonomous Mode's PR counterpart to `LastPush`, rendered alongside it —
+ * same ok/error visual pattern (a plain muted line for a successful attempt,
+ * `callout-error` for a failed one), so the two read as siblings rather than
+ * one being a lesser afterthought.
+ */
+function LastPullRequest({ lastPullRequest }: { lastPullRequest: NonNullable<GitRemoteConfig['lastPullRequest']> }) {
+  if (!lastPullRequest.ok) {
+    return (
+      <p className="callout-error" style={{ margin: 0 }}>
+        Last pull request attempt failed {timeAgo(lastPullRequest.at)}: {lastPullRequest.error ?? 'unknown error'}
+      </p>
+    );
+  }
+  return (
+    <span className="muted" style={{ fontSize: '0.8rem' }}>
+      {lastPullRequest.url ? (
+        <>
+          Last pull request opened {timeAgo(lastPullRequest.at)} ·{' '}
+          <a href={lastPullRequest.url} target="_blank" rel="noreferrer">
+            {lastPullRequest.number ? `#${lastPullRequest.number}` : lastPullRequest.url}
+          </a>
+        </>
+      ) : (
+        <>Last pull request opened {timeAgo(lastPullRequest.at)}</>
+      )}{' '}
+      · <span className="mono">{lastPullRequest.branch}</span> &rarr; <span className="mono">{lastPullRequest.base}</span>
+    </span>
+  );
+}
+
 function ConfiguredRemote({ projectId, info }: { projectId: string; info: Extract<RemoteInfo, { configured: true }> }) {
   const queryClient = useQueryClient();
   const { remote, status } = info;
@@ -245,6 +276,7 @@ function ConfiguredRemote({ projectId, info }: { projectId: string; info: Extrac
 
       {status.fetchError && <p className="callout-error">Couldn&apos;t reach remote: {status.fetchError}</p>}
       {remote.lastPush && <LastPush lastPush={remote.lastPush} />}
+      {remote.lastPullRequest && <LastPullRequest lastPullRequest={remote.lastPullRequest} />}
 
       {/* Ahead/behind above is a snapshot; the counts that decide anything are
           the ones taken at loop start, where a divergence blocks the loop

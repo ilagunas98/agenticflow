@@ -11,6 +11,7 @@ import type { IdeationEntry, PipelineState } from '../projects/schemas.js';
 import { loopDirName } from '../utils/ids.js';
 import { logger } from '../utils/logger.js';
 import { writeFrontmatterDoc } from '../utils/markdown.js';
+import { setAutonomousMode } from './autonomousMode.js';
 import { LoopLifecycleError } from './errors.js';
 import { appendHistory, loadState, readHistory, saveState } from './pipelineStore.js';
 import { ensureCodeLevelWithRemote } from './preLoopSync.js';
@@ -28,8 +29,8 @@ export { LoopLifecycleError } from './errors.js';
  * entry backs each loop.
  */
 export type StartLoopInput =
-  | { ideationEntryId: string }
-  | { title: string; ideaMarkdown: string };
+  | { ideationEntryId: string; autonomous?: boolean }
+  | { title: string; ideaMarkdown: string; autonomous?: boolean };
 
 /**
  * A project can start a new loop when it has never run one, or when its previous
@@ -96,6 +97,13 @@ export async function startLoop(projectId: string, input: StartLoopInput): Promi
   const loopId = loopDirName(loopNumber);
   await fs.mkdir(paths.loopDir(projectId, loopId), { recursive: true });
 
+  // Loop-scoped opt-in for Autonomous Mode. Absence of the file already means
+  // "not autonomous" via `isAutonomousMode`'s fail-closed read, so there is no
+  // need to write a `false` record when `input.autonomous` isn't set.
+  if (input.autonomous) {
+    await setAutonomousMode(projectId, loopId, true, 'human');
+  }
+
   const consumedAt = new Date().toISOString();
   const consumed = await updateIdeationEntry(projectId, entry.id, {
     status: 'consumed',
@@ -154,6 +162,15 @@ export interface LoopSummary {
   finishedAt: string;
   transitions: number;
   rejections: number;
+  /**
+   * Populated (best-effort, read-modify-write) by
+   * `orchestrator/autonomousPullRequest.ts` after an autonomous loop's PR is
+   * opened — not by `finalizeLoop` itself, which runs before that push. A
+   * loop's own permanent `loop.json` record is where a human finds the PR
+   * link again later, since `project.json`'s `remote.lastPullRequest` is
+   * overwritten by the next loop.
+   */
+  pullRequest?: { url: string; number: number };
 }
 
 /**

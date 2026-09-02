@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../config.js';
 import { ClaudeQueryFailedError, StageSubmissionMissingError } from '../claude/client.js';
+import { evaluateHighUsage, getPlanUsage } from '../claude/planUsageService.js';
 import { getSession } from '../claude/sessionIndex.js';
 import { recordSpend } from '../claude/spendLedger.js';
 import type { TokenUsage } from '../claude/tokenUsage.js';
@@ -19,6 +20,8 @@ import { readFrontmatterDoc, writeFrontmatterDoc } from '../utils/markdown.js';
 import { triggerRepoMapRefresh } from '../claude/repoMapGenerator.js';
 import { triggerSuggestionScan } from '../watcher/suggestionGenerator.js';
 import { promoteAgentTeam, PromotionError } from './agentTeamPromotion.js';
+import { isAutonomousMode } from './autonomousMode.js';
+import { triggerAutonomousPullRequest } from './autonomousPullRequest.js';
 import {
   finalizeLoop,
   startLoop as startLoopInner,
@@ -37,7 +40,9 @@ import { triggerRemotePush } from './remoteSync.js';
 import { triggerRetentionPrune } from './retention.js';
 import { checkStrayWrites, noteStageBaseline } from './strayWriteGuard.js';
 import {
+  clearRetryScheduleSuggestion,
   createScheduledTask,
+  getRetryScheduleSuggestion,
   maybeSuggestScheduledRetry,
   registerStageStarter,
 } from './scheduler.js';
@@ -137,7 +142,6 @@ function scheduleAutoAdvance(
   trigger: string,
   opts: { resumeIfAvailable?: boolean } = {},
 ): void {
-  if (!autoAdvancePolicy.enabled) return;
   if (!isClaudeStage(state.currentStage)) return;
   if (!canTransition(state.currentStatus, 'start')) return;
 
@@ -148,6 +152,21 @@ function scheduleAutoAdvance(
       // Bail quietly rather than publishing a 404 error event about a project
       // that no longer exists.
       if (!(await projectExists(projectId))) return;
+      // Global auto-advance off is the normal manual-loop off-switch, but it
+      // must not also gate an explicitly autonomous loop — an autonomous loop
+      // has to chain through every stage even on a server configured with
+      // AUTO_ADVANCE=false. Checked here, inside the IIFE, rather than as a
+      // synchronous early return above it, specifically so this OR can consult
+      // isAutonomousMode (an async read) before deciding to no-op.
+      // The `config.autonomousModeEnabled` kill switch must gate this bypass
+      // too — every other autonomous-mode call site (triggerAutonomousReview,
+      // maybeAutoAcceptRetrySuggestion, the loop-close PR branch) checks it,
+      // and without it here, a loop merely *marked* autonomous (which is
+      // allowed even with the kill switch off) would still silently bypass a
+      // server-wide AUTO_ADVANCE=false, contradicting "nothing fires" with the
+      // switch off.
+      const autonomousBypass = config.autonomousModeEnabled && (await isAutonomousMode(projectId, loopId));
+      if (!autoAdvancePolicy.enabled && !autonomousBypass) return;
       await startStage(projectId, {
         maxConcurrent: autoAdvancePolicy.maxConcurrent,
         resumeIfAvailable: opts.resumeIfAvailable,
@@ -163,6 +182,68 @@ function scheduleAutoAdvance(
         data: { reason: `Auto-advance into ${stage} failed: ${reason}`, autoAdvance: true },
       });
       logger.warn({ projectId, loopId, stage, trigger, reason }, 'auto-advance could not start stage');
+    }
+  })();
+}
+
+/**
+ * Autonomous Mode's gate auto-approval. Called from `completeStage` right
+ * after the `review_required`/`stage_completed` publish, gated on
+ * `nextStatus === 'awaiting_review'`. Defined in this file (not a separate
+ * module like scheduler.ts) specifically so it can call `applyReview` locally
+ * without needing a `registerStageStarter`-style DI seam.
+ *
+ * **Correctness-critical**: this must stay `void (async () => {...})()`
+ * fire-and-forget, never awaited by `completeStage`. `applyReview` can itself
+ * trigger a whole further chain of stages via `scheduleAutoAdvance` (which can
+ * recurse back into `completeStage`), so awaiting this here would hold
+ * `completeStage`'s caller open for the duration of an entire autonomous
+ * loop — including the run-slot / `activeRuns` concurrency accounting that is
+ * supposed to be scoped to a single stage run.
+ */
+function triggerAutonomousReview(projectId: string, state: PipelineState): void {
+  void (async () => {
+    try {
+      if (!config.autonomousModeEnabled) return;
+      // Delete-project race, same posture as every other fire-and-forget trigger.
+      if (!(await projectExists(projectId))) return;
+      // The normal case for every non-autonomous loop: one small
+      // file-existence check, then a silent no-op.
+      if (!(await isAutonomousMode(projectId, state.currentLoopId))) return;
+
+      const usage = await getPlanUsage();
+      const breaches = evaluateHighUsage(usage, config.usageHighUtilizationPct);
+
+      if (!breaches.length) {
+        await applyReview(projectId, { status: 'approved' });
+        return;
+      }
+
+      // Same window-selection precedent as maybeSuggestScheduledRetry:
+      // five_hour preferred, else the first breach. `breaches.length` was just
+      // checked above, so `breaches[0]` is guaranteed to exist.
+      const chosen = breaches.find((b) => b.window === 'five_hour') ?? breaches[0]!;
+      const scheduleTrigger: ScheduleTrigger =
+        chosen.window === 'five_hour' ? { type: 'next_5h_reset' } : { type: 'next_weekly_reset' };
+      await applyReview(projectId, { status: 'approved', schedule: scheduleTrigger });
+    } catch (err) {
+      // Covers both a genuine failure and the benign race where a human's own
+      // review decision already changed state out from under this — applyReview's
+      // canTransition guard throws naturally in that case, and it's swallowed
+      // here rather than treated as a real failure. The gate is left exactly as
+      // that decision (human or otherwise) left it.
+      const reason = err instanceof Error ? err.message : String(err);
+      eventBus.publish({
+        type: 'error',
+        projectId,
+        loopId: state.currentLoopId,
+        stage: state.currentStage,
+        data: { reason: `Autonomous auto-approval failed: ${reason}`, autonomous: true },
+      });
+      logger.warn(
+        { projectId, loopId: state.currentLoopId, stage: state.currentStage, reason },
+        'autonomous auto-approval failed (non-fatal)',
+      );
     }
   })();
 }
@@ -386,6 +467,12 @@ export async function startStage(
             'failed to evaluate retry-suggestion after stage failure',
           );
         });
+        // Autonomous Mode's unattended counterpart to a human clicking
+        // "accept" on the retry-suggestion banner: re-checks whether the call
+        // above actually wrote a suggestion for this exact loop/stage before
+        // doing anything, so this is a silent no-op for every non-autonomous
+        // loop and for a stage failure that wasn't usage-related.
+        await maybeAutoAcceptRetrySuggestion(projectId, loopId, stage);
       }
     } finally {
       release();
@@ -393,6 +480,60 @@ export async function startStage(
   })();
 
   return running;
+}
+
+/**
+ * Autonomous Mode's unattended counterpart to `POST
+ * /:id/schedule/retry-suggestion/accept` (api/routes/schedule.ts): a stage
+ * that failed via `StageSubmissionMissingError` while usage was high gets a
+ * `RetryScheduleSuggestion` written by `maybeSuggestScheduledRetry`, which
+ * ordinarily waits for a human to explicitly accept it. For an autonomous
+ * loop there is no human watching the banner, so this re-implements exactly
+ * what that route does — `createScheduledTask` then
+ * `clearRetryScheduleSuggestion` — re-validating against the *current*
+ * pipeline state first, same as the route.
+ *
+ * A silent no-op (never throws into `startStage`'s catch block) whenever: the
+ * kill switch is off, the loop isn't autonomous, no suggestion was actually
+ * written for this exact loop/stage, or the state has moved on since (a human
+ * already resumed manually, or the stage isn't `failed` any more).
+ */
+async function maybeAutoAcceptRetrySuggestion(
+  projectId: string,
+  loopId: string,
+  stage: Stage,
+): Promise<void> {
+  try {
+    if (!config.autonomousModeEnabled) return;
+    if (!(await isAutonomousMode(projectId, loopId))) return;
+
+    const suggestion = await getRetryScheduleSuggestion(projectId);
+    if (!suggestion || suggestion.loopId !== loopId || suggestion.stage !== stage) return;
+
+    const freshState = await loadState(projectId);
+    const stillValid =
+      freshState !== null &&
+      freshState.currentLoopId === suggestion.loopId &&
+      freshState.currentStage === suggestion.stage &&
+      freshState.currentStatus === 'failed';
+
+    if (!stillValid) {
+      await clearRetryScheduleSuggestion(projectId);
+      return;
+    }
+
+    await createScheduledTask(projectId, freshState, suggestion.trigger, { resume: true });
+    await clearRetryScheduleSuggestion(projectId);
+    logger.info(
+      { projectId, loopId, stage },
+      'autonomous mode auto-accepted retry-schedule suggestion',
+    );
+  } catch (err) {
+    logger.warn(
+      { projectId, loopId, stage, err: err instanceof Error ? err.message : String(err) },
+      'failed to auto-accept retry-schedule suggestion (non-fatal)',
+    );
+  }
 }
 
 // Wires the DI seam scheduler.ts declares: unlike the other `register*` calls
@@ -492,7 +633,13 @@ export async function completeStage(projectId: string, summary: string): Promise
     // Loop completion is the first point at which code/ history is stable: an
     // IMPLEMENTATION_REVIEW rejection hard-resets code/, so pushing any earlier
     // in the loop risks publishing commits that a later rejection then discards.
-    triggerRemotePush(projectId, 'loop_completed');
+    // An autonomous loop publishes via a PR instead of a direct push, so a
+    // human reviews the result rather than each step.
+    if (config.autonomousModeEnabled && (await isAutonomousMode(projectId, state.currentLoopId))) {
+      triggerAutonomousPullRequest(projectId, state.currentLoopId, loopSummary);
+    } else {
+      triggerRemotePush(projectId, 'loop_completed');
+    }
     // Then bring this checkout into step with what that push published (and
     // publish anything committed here it hasn't seen). Ordered after the push
     // deliberately: the dev copy is the side that just produced work, so it
@@ -511,6 +658,13 @@ export async function completeStage(projectId: string, summary: string): Promise
     stage: nextStage,
     data: { summary },
   });
+
+  // Autonomous Mode's gate auto-approval. Fire-and-forget — see
+  // triggerAutonomousReview's own doc comment for why this must never be
+  // awaited here.
+  if (nextStatus === 'awaiting_review') {
+    triggerAutonomousReview(projectId, updated);
+  }
 
   // Both stages that actually change code feed the ideation inbox for the next
   // loop. Fire-and-forget: speculative work must never stall the pipeline.
