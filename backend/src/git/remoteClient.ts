@@ -44,7 +44,21 @@ export type RemoteErrorKind =
   | 'auth'
   | 'non-fast-forward'
   | 'timeout'
+  | 'rate-limited'
+  | 'server-error'
   | 'unknown';
+
+/**
+ * Retryable kinds are exactly the transient ones: a slow/blocked network hop,
+ * an HTTP 429, or a remote-side 5xx. Everything else — including
+ * `unreachable` — is treated as fatal, deliberately conservative: a broken or
+ * mistyped remote URL produces error text indistinguishable from a transient
+ * DNS blip, so retrying `unreachable` would mean silently burning several
+ * backoff cycles on a misconfiguration that will never succeed.
+ */
+export function isRetryablePushError(kind: RemoteErrorKind): boolean {
+  return kind === 'timeout' || kind === 'rate-limited' || kind === 'server-error';
+}
 
 /** Thrown by any remote-touching operation in this module. `message` is always scrubbed. */
 export class RemoteError extends Error {
@@ -87,7 +101,15 @@ export function scrubSecrets(text: string | undefined | null, tokenEnvVar?: stri
   return out;
 }
 
-function classifyGitError(rawMessage: string): RemoteErrorKind {
+/**
+ * Exported (not module-private) so it can be unit-tested directly against
+ * synthetic stderr strings. Detection order matters: `rate-limited` and
+ * `server-error` must be checked BEFORE `unreachable`, because git's HTTP
+ * error stderr text (e.g. "fatal: unable to access '<url>': The requested
+ * URL returned error: 500") already matches the older, broader "unable to
+ * access" pattern used for `unreachable` below.
+ */
+export function classifyGitError(rawMessage: string): RemoteErrorKind {
   const m = rawMessage.toLowerCase();
   if (
     m.includes('block timeout reached') ||
@@ -95,6 +117,18 @@ function classifyGitError(rawMessage: string): RemoteErrorKind {
     m.includes('timeout')
   ) {
     return 'timeout';
+  }
+  if (/returned error:\s*429\b/.test(m) || /rate limit/i.test(rawMessage)) {
+    return 'rate-limited';
+  }
+  if (
+    /returned error:\s*5\d{2}\b/.test(m) ||
+    m.includes('internal server error') ||
+    m.includes('service unavailable') ||
+    m.includes('bad gateway') ||
+    m.includes('gateway timeout')
+  ) {
+    return 'server-error';
   }
   if (
     m.includes('authentication failed') ||

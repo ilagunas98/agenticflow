@@ -323,6 +323,16 @@ export interface GitRemoteConfig {
     dirty?: boolean;
     /** The auto-commit made just before this push, when there was loose work to capture. */
     committed?: { sha: string; message: string; fileCount: number };
+    /** Total push attempts made for this outcome. Absent or 1 when no retry happened. */
+    attempts?: number;
+    /**
+     * `true` only on an interim record written mid-retry-sequence for a
+     * transient failure; a final (terminal) record omits this or sets it
+     * false, even if it took multiple attempts to get there.
+     */
+    retrying?: boolean;
+    /** Mirrors backend's git/remoteClient.ts RemoteErrorKind. Display-only on the frontend. */
+    kind?: 'no-commits' | 'unreachable' | 'auth' | 'non-fast-forward' | 'timeout' | 'rate-limited' | 'server-error' | 'unknown';
   };
   /**
    * Outcome of the most recent Autonomous Mode pull-request attempt

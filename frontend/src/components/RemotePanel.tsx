@@ -110,10 +110,23 @@ function RemoteForm({
 }
 
 function LastPush({ lastPush }: { lastPush: NonNullable<GitRemoteConfig['lastPush']> }) {
+  // An interim record mid-retry-sequence: not yet terminal, so it gets its
+  // own in-progress styling rather than reading as a final failure.
+  if (lastPush.retrying) {
+    return (
+      <p className="callout-warn" style={{ margin: 0 }}>
+        Push attempt {lastPush.attempts ?? 1} failed, retrying: {lastPush.error ?? 'unknown error'}
+      </p>
+    );
+  }
+  // A terminal outcome that took more than one attempt says so, whether it
+  // eventually succeeded or gave up — the reader should know a retry
+  // happened even once the push has settled.
+  const attemptsSuffix = lastPush.attempts && lastPush.attempts > 1 ? ` after ${lastPush.attempts} attempts` : '';
   if (!lastPush.ok) {
     return (
       <p className="callout-error" style={{ margin: 0 }}>
-        Last push failed {timeAgo(lastPush.at)}: {lastPush.error ?? 'unknown error'}
+        Last push failed{attemptsSuffix} {timeAgo(lastPush.at)}: {lastPush.error ?? 'unknown error'}
       </p>
     );
   }
@@ -131,7 +144,7 @@ function LastPush({ lastPush }: { lastPush: NonNullable<GitRemoteConfig['lastPus
   }
   return (
     <span className="muted" style={{ fontSize: '0.8rem' }}>
-      Last pushed {timeAgo(lastPush.at)} · <span className="mono">{shortSha(lastPush.sha)}</span>
+      Last pushed{attemptsSuffix} {timeAgo(lastPush.at)} · <span className="mono">{shortSha(lastPush.sha)}</span>
       {lastPush.trigger === 'loop_completed' ? ' · auto' : ''}
       {lastPush.committed && (
         <>

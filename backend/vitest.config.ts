@@ -23,6 +23,14 @@ export default defineConfig({
       // backend/.env; a test that needs a mirror still sets its own path
       // before a dynamic import (see updateRoutes.integration.test.ts).
       MIRROR_REPO_PATH: '',
+      // Auto-push retry/backoff (orchestrator/remoteSync.ts's triggerRemotePush,
+      // computeBackoffDelayMs). Production defaults (1000ms base / 30000ms cap)
+      // would make any test that exercises a retryable-failure path take tens
+      // of seconds per attempt sequence; these tiny overrides keep every such
+      // path — anywhere in the suite, not just remotePushRetry's own tests —
+      // done in milliseconds without each test having to inject its own delay.
+      REMOTE_PUSH_RETRY_BASE_DELAY_MS: '5',
+      REMOTE_PUSH_RETRY_MAX_DELAY_MS: '20',
     },
     testTimeout: 10_000,
     // Only ever run our own test/*.test.ts files. `data/` holds arbitrary live

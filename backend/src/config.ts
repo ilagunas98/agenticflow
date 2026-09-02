@@ -70,6 +70,14 @@ const envSchema = z.object({
   // be allowed to hang (GIT_TERMINAL_PROMPT=0 alone isn't enough for e.g. a stalled
   // TCP connection to an unreachable host).
   GIT_PUSH_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),
+  // --- Auto-push retry (orchestrator/remoteSync.ts's triggerRemotePush).
+  // Bounded exponential backoff applied only to *transient* push failures
+  // (timeout / rate-limited / server-error — see
+  // git/remoteClient.ts's isRetryablePushError); auth, non-fast-forward,
+  // unreachable, no-commits and unknown all stay single-attempt.
+  REMOTE_PUSH_RETRY_MAX_RETRIES: z.coerce.number().int().min(0).max(10).default(4),
+  REMOTE_PUSH_RETRY_BASE_DELAY_MS: z.coerce.number().int().positive().default(1000),
+  REMOTE_PUSH_RETRY_MAX_DELAY_MS: z.coerce.number().int().positive().default(30000),
   // Server-wide kill switch for autoPush, independent of each project's own
   // `remote.autoPush` flag — flip off to freeze all outbound pushes without
   // touching per-project config.
@@ -202,6 +210,9 @@ export const config = {
   usageElevatedUtilizationPct: parsed.USAGE_ELEVATED_UTILIZATION_PCT,
   usageLargeStageEstimateTokens: parsed.USAGE_LARGE_STAGE_ESTIMATE_TOKENS,
   gitPushTimeoutMs: parsed.GIT_PUSH_TIMEOUT_MS,
+  remotePushRetryMaxRetries: parsed.REMOTE_PUSH_RETRY_MAX_RETRIES,
+  remotePushRetryBaseDelayMs: parsed.REMOTE_PUSH_RETRY_BASE_DELAY_MS,
+  remotePushRetryMaxDelayMs: parsed.REMOTE_PUSH_RETRY_MAX_DELAY_MS,
   autoPushEnabled: parsed.AUTO_PUSH_ENABLED,
   autoCommitEnabled: parsed.AUTO_COMMIT_ENABLED,
   workspaceGuardEnabled: parsed.WORKSPACE_GUARD_ENABLED,

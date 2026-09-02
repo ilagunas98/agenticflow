@@ -10,9 +10,16 @@ export type PipelineEventType =
   | 'cost'
   | 'loop_completed'
   | 'suggestions_ready'
-  // Payload: `{ ok, trigger: 'manual' | 'loop_completed', branch?, sha?, error?, kind? }`.
-  // `error` (when present) is already scrubbed by the publishing caller — see
-  // git/remoteClient.ts's scrubSecrets.
+  // Payload: `{ ok, trigger: 'manual' | 'loop_completed', branch?, sha?, error?, kind?,
+  // attempts?, retrying? }`. `error` (when present) is already scrubbed by the
+  // publishing caller — see git/remoteClient.ts's scrubSecrets. `attempts`/
+  // `retrying`/`kind` are emitted by orchestrator/remoteSync.ts's retry loop:
+  // an interim event (`retrying: true`) fires once per retryable failure
+  // before the next backoff sleep, and a final event (no `retrying`, or
+  // `retrying: false`) fires exactly once per triggerRemotePush call, either
+  // on success or once retries are exhausted / the failure was fatal. The
+  // manual push route (`POST /:id/remote/push`) never retries, so its events
+  // never carry `retrying: true`.
   | 'remote_push'
   | 'mirror_sync'
   // Payload: `{ ok, trigger: 'manual' | 'loop_completed', keepLoops,
