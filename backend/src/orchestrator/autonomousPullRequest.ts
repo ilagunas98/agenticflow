@@ -82,18 +82,27 @@ async function recordFailure(
  * Fire-and-forget publication for an autonomous loop, fired from
  * completeStage's loop-close branch instead of `triggerRemotePush` — a human
  * reviews the result via a PR rather than each step being pushed directly.
- * Modeled directly on `remoteSync.ts`'s `triggerRemotePush`: synchronous
- * `void` signature, the real work wrapped in a `void (async () => {...})()`
- * IIFE, and the whole body inside a try/catch so a failure here can never
- * throw into, stall, or fail the pipeline stage that triggered it (the same
- * posture the orchestrator agent's stub docstring already promised).
+ * Modeled directly on `remoteSync.ts`'s `triggerRemotePush`: the real work
+ * wrapped in an async IIFE, and the whole body inside a try/catch so a
+ * failure here can never throw into, stall, or fail the pipeline stage that
+ * triggered it (the same posture the orchestrator agent's stub docstring
+ * already promised).
+ *
+ * Returns the settlement `Promise` (never rejects — every error path is
+ * swallowed internally), for the same reason `triggerRemotePush` does:
+ * `completeStage`'s autonomous branch chains `triggerMirrorSync` after this
+ * settles, because the not-PR-eligible fallback path below still pushes
+ * directly to the project's normal branch, and `triggerMirrorSync`'s fetch
+ * must not race that push the same way it used to race the non-autonomous
+ * direct-push path. Every other caller may still fire it and ignore the
+ * return.
  */
 export function triggerAutonomousPullRequest(
   projectId: string,
   loopId: string,
   loopSummary: LoopSummary,
-): void {
-  void (async () => {
+): Promise<void> {
+  return (async () => {
     try {
       const project = await getProject(projectId);
       if (!config.autoPushEnabled || !project.remote?.autoPush) return;
@@ -112,7 +121,7 @@ export function triggerAutonomousPullRequest(
           },
           'autonomous loop is not eligible for a GitHub pull request (needs tokenEnvVar + a github.com remote URL); falling back to a plain push',
         );
-        triggerRemotePush(projectId, 'loop_completed');
+        await triggerRemotePush(projectId, 'loop_completed');
         return;
       }
 
