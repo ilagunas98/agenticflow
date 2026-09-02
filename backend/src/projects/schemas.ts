@@ -67,6 +67,31 @@ export const gitRemoteConfigSchema = z.object({
           fileCount: z.number().int().nonnegative(),
         })
         .optional(),
+      /**
+       * Retry bookkeeping (orchestrator/remoteSync.ts's triggerRemotePush).
+       * `attempts` is the 1-based attempt number this record reflects — on an
+       * interim record, the attempt that just failed; on a final record, the
+       * attempt that succeeded or the total attempts made before giving up.
+       * `retrying` is true only on an interim record (a retryable failure
+       * with attempts remaining); omitted/false on every final record.
+       * `kind` mirrors git/remoteClient.ts's RemoteErrorKind and is present
+       * whenever `ok` is false and the failure was classified. All optional
+       * so every pre-existing lastPush record on disk still parses.
+       */
+      attempts: z.number().int().positive().optional(),
+      retrying: z.boolean().optional(),
+      kind: z
+        .enum([
+          'no-commits',
+          'unreachable',
+          'auth',
+          'non-fast-forward',
+          'timeout',
+          'rate-limited',
+          'server-error',
+          'unknown',
+        ])
+        .optional(),
     })
     .optional(),
   /**
