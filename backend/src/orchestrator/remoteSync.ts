@@ -46,9 +46,16 @@ function sleep(ms: number): Promise<void> {
  * previous attempt may have already altered via a partial push side effect,
  * and there is nothing to gain: once committed, the same commit is what
  * every retried push attempt sends.
+ *
+ * Returns the settlement `Promise` (never rejects — every error path is
+ * swallowed internally) so a caller that needs the push to have actually
+ * finished before starting something else — `completeStage`'s ordering
+ * against `triggerMirrorSync` is the one case that does — can `await` it
+ * without turning this into a blocking call for every other caller, which
+ * fires it and ignores the return exactly as before.
  */
-export function triggerRemotePush(projectId: string, trigger: 'loop_completed'): void {
-  void (async () => {
+export function triggerRemotePush(projectId: string, trigger: 'loop_completed'): Promise<void> {
+  return (async () => {
     try {
       const project = await getProject(projectId);
       if (!config.autoPushEnabled || !project.remote?.autoPush) return;

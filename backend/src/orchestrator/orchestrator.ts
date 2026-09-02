@@ -635,16 +635,33 @@ export async function completeStage(projectId: string, summary: string): Promise
     // in the loop risks publishing commits that a later rejection then discards.
     // An autonomous loop publishes via a PR instead of a direct push, so a
     // human reviews the result rather than each step.
-    if (config.autonomousModeEnabled && (await isAutonomousMode(projectId, state.currentLoopId))) {
-      triggerAutonomousPullRequest(projectId, state.currentLoopId, loopSummary);
-    } else {
-      triggerRemotePush(projectId, 'loop_completed');
-    }
     // Then bring this checkout into step with what that push published (and
     // publish anything committed here it hasn't seen). Ordered after the push
     // deliberately: the dev copy is the side that just produced work, so it
-    // publishes first and this repo fast-forwards onto it.
-    triggerMirrorSync(projectId);
+    // publishes first and this repo fast-forwards onto it. Calling both
+    // fire-and-forget functions back-to-back does NOT deliver that ordering
+    // on its own — triggerMirrorSync's async work can reach its own fetch
+    // before triggerRemotePush's push actually lands, since the two do
+    // different amounts of work before their first network call. So in the
+    // direct-push branch, triggerMirrorSync is chained inside a fire-and-forget
+    // wrapper that awaits the push's settlement first; completeStage itself
+    // still doesn't await either, so this adds no latency to the response.
+    if (config.autonomousModeEnabled && (await isAutonomousMode(projectId, state.currentLoopId))) {
+      // Same ordering fix as the direct-push branch below: most autonomous
+      // loops publish via a PR branch (which triggerMirrorSync's fetch of
+      // the *normal* branch is indifferent to), but the not-PR-eligible
+      // fallback inside triggerAutonomousPullRequest still pushes straight
+      // to the project's normal branch, so the same race applies there too.
+      void (async () => {
+        await triggerAutonomousPullRequest(projectId, state.currentLoopId, loopSummary);
+        triggerMirrorSync(projectId);
+      })();
+    } else {
+      void (async () => {
+        await triggerRemotePush(projectId, 'loop_completed');
+        triggerMirrorSync(projectId);
+      })();
+    }
     // Loop-count-based artifact retention: same trigger point, unrelated
     // subtree (loops/ + claude-sessions/), so ordering relative to the two
     // git-touching triggers above is not load-bearing.
