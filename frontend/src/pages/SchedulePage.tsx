@@ -60,10 +60,12 @@ export function SchedulePage() {
         A scheduled task defers a stage's <strong>start</strong> — the review decision behind it was already
         applied when you made it. Each project holds at most one task; scheduling another replaces it.
       </p>
-      {/* Said plainly, because a single "Last run" row invites reading this as
-          a history. schedule/last-run.json is overwritten on every fire. */}
+      {/* task.json/last-run.json above are still single-slot, current-state
+          fields — but each panel below now also shows a short "Recent runs"
+          history sourced from the backend's append-only schedule/runs.jsonl. */}
       <p className="muted" style={{ fontSize: '0.85rem' }}>
-        This is current state, not a log: the backend keeps only the most recent run per project.
+        The task and last-run fields are current state, not a log — but each panel below also lists the most recent
+        runs; anything older isn't paginated into this view yet.
       </p>
 
       {schedulerOff && (
