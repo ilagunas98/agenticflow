@@ -771,6 +771,10 @@ export function HelpPage() {
               It&apos;s the answer to &ldquo;this plan is good, but I don&apos;t want to burn my rate limit at
               4pm.&rdquo;
             </p>
+            <p>
+              The same picker also appears on the Submit page, next to <strong>Build it now</strong> — so a brand
+              new loop&apos;s Planning stage can be deferred too, not just the stages after a review gate.
+            </p>
 
             <h3>What gets deferred, and what doesn&apos;t</h3>
             <p>
