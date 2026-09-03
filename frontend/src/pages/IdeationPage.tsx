@@ -3,6 +3,13 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type IdeationEntry } from '../api/client';
 import { MarkdownViewer } from '../components/MarkdownViewer';
+import {
+  ScheduleChoice,
+  type ScheduleMode,
+  toScheduleTrigger,
+  scheduleIsReady,
+  describeStart,
+} from '../components/ScheduleChoice';
 
 function SourceBadge({ source }: { source: IdeationEntry['source'] }) {
   const isSuggestion = source === 'suggestion';
@@ -120,6 +127,8 @@ function EntryCard({
   const [title, setTitle] = useState(entry.title);
   const [body, setBody] = useState(entry.body);
   const [autonomous, setAutonomous] = useState(false);
+  const [scheduleMode, setScheduleMode] = useState<ScheduleMode>('now');
+  const [runAtLocal, setRunAtLocal] = useState('');
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['ideation', projectId] });
@@ -139,8 +148,11 @@ function EntryCard({
     onSuccess: invalidate,
   });
 
+  const schedule = toScheduleTrigger(scheduleMode, runAtLocal);
+  const scheduleReady = scheduleIsReady(scheduleMode, runAtLocal);
+
   const promote = useMutation({
-    mutationFn: () => api.startLoop(projectId, { ideationEntryId: entry.id, autonomous }),
+    mutationFn: () => api.startLoop(projectId, { ideationEntryId: entry.id, autonomous }, { schedule }),
     onSuccess: () => {
       invalidate();
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -172,17 +184,27 @@ function EntryCard({
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            disabled={!canStartLoop || promote.isPending}
+            disabled={!canStartLoop || promote.isPending || !scheduleReady}
             title={
               canStartLoop
-                ? autoAdvance
-                  ? 'Start the next loop from this idea — Planning begins immediately'
-                  : 'Start the next loop from this idea'
+                ? schedule
+                  ? 'Create this loop now and defer Planning to the chosen time'
+                  : autoAdvance
+                    ? 'Start the next loop from this idea — Planning begins immediately'
+                    : 'Start the next loop from this idea'
                 : blockedReason
             }
             onClick={() => promote.mutate()}
           >
-            {promote.isPending ? 'Starting…' : autoAdvance ? 'Start loop & plan →' : 'Start loop →'}
+            {promote.isPending
+              ? schedule
+                ? 'Scheduling…'
+                : 'Starting…'
+              : schedule
+                ? 'Schedule loop →'
+                : autoAdvance
+                  ? 'Start loop & plan →'
+                  : 'Start loop →'}
           </button>
         )}
       </div>
@@ -197,6 +219,26 @@ function EntryCard({
             Approves every review gate automatically; only pauses if plan usage is high. Ends in a pull request
             instead of a review queue. <Link to="/help#autonomous-mode" className="help-link">Learn more →</Link>
           </p>
+          <ScheduleChoice
+            label="When to start Planning"
+            mode={scheduleMode}
+            runAtLocal={runAtLocal}
+            onMode={setScheduleMode}
+            onRunAt={setRunAtLocal}
+            disabled={promote.isPending}
+          />
+          {schedule ? (
+            <p className="callout-info" style={{ margin: 0 }}>
+              This will start Planning {describeStart(scheduleMode, runAtLocal)} instead of immediately. The
+              loop is created now — only the start of Planning is deferred.{' '}
+              <Link to="/help#scheduling" className="help-link">Learn more →</Link>
+            </p>
+          ) : null}
+          {!scheduleReady && (
+            <p className="callout-warn" style={{ margin: 0 }}>
+              Pick a time in the future to schedule this decision.
+            </p>
+          )}
         </>
       )}
 
