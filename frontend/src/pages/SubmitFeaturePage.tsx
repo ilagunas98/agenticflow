@@ -3,6 +3,13 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, PipelineApiError, type ProjectSummary, type ScheduleTrigger } from '../api/client';
 import { UsageWarningBanner } from '../components/UsageWarningBanner';
+import {
+  ScheduleChoice,
+  type ScheduleMode,
+  toScheduleTrigger,
+  scheduleIsReady,
+  describeStart,
+} from '../components/ScheduleChoice';
 
 function statusLabel(p: ProjectSummary): { text: string; tone: 'ready' | 'busy' | 'attention' } {
   if (p.hasFailed) return { text: 'Needs attention', tone: 'attention' };
@@ -98,6 +105,8 @@ export function SubmitFeaturePage() {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [autonomous, setAutonomous] = useState(false);
+  const [scheduleMode, setScheduleMode] = useState<ScheduleMode>('now');
+  const [runAtLocal, setRunAtLocal] = useState('');
 
   const projects = projectsQuery.data ?? [];
   // Derived rather than an effect: the list refetches every 5s, so a
@@ -131,6 +140,9 @@ export function SubmitFeaturePage() {
   const busy = build.isPending || queue.isPending;
   const complete = Boolean(projectId && title.trim() && body.trim());
   const error = build.error ?? queue.error;
+
+  const schedule = toScheduleTrigger(scheduleMode, runAtLocal);
+  const scheduleReady = scheduleIsReady(scheduleMode, runAtLocal);
 
   return (
     <div className="page-narrow">
@@ -217,19 +229,41 @@ export function SubmitFeaturePage() {
                 Approves every review gate automatically; only pauses if plan usage is high. Ends in a pull request
                 instead of a review queue. <Link to="/help#autonomous-mode" className="help-link">Learn more →</Link>
               </p>
+              <ScheduleChoice
+                label="When to start Planning"
+                mode={scheduleMode}
+                runAtLocal={runAtLocal}
+                onMode={setScheduleMode}
+                onRunAt={setRunAtLocal}
+                disabled={busy}
+              />
+              {schedule ? (
+                <p className="callout-info" style={{ margin: 0 }}>
+                  This will start Planning {describeStart(scheduleMode, runAtLocal)} instead of immediately. The
+                  loop is created now — only the start of Planning is deferred.{' '}
+                  <Link to="/help#scheduling" className="help-link">Learn more →</Link>
+                </p>
+              ) : null}
+              {!scheduleReady && (
+                <p className="callout-warn" style={{ margin: 0 }}>
+                  Pick a time in the future to schedule this decision.
+                </p>
+              )}
               <div className="row">
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={!complete || busy || !selected?.canStartLoop}
-                  onClick={() => build.mutate({})}
+                  disabled={!complete || busy || !selected?.canStartLoop || !scheduleReady}
+                  onClick={() => build.mutate({ schedule })}
                   title={
                     selected?.canStartLoop
-                      ? 'Start the pipeline on this feature now'
+                      ? schedule
+                        ? 'Create this loop now and defer Planning to the chosen time'
+                        : 'Start the pipeline on this feature now'
                       : 'This project already has a loop in flight'
                   }
                 >
-                  {build.isPending ? 'Starting…' : 'Build it now →'}
+                  {build.isPending ? (schedule ? 'Scheduling…' : 'Starting…') : schedule ? 'Schedule build →' : 'Build it now →'}
                 </button>
                 <button
                   type="button"
@@ -241,15 +275,16 @@ export function SubmitFeaturePage() {
                 </button>
               </div>
               <p className="field-hint" style={{ margin: 0 }}>
-                <strong>Build it now</strong> starts a loop immediately. <strong>Queue in inbox</strong> parks it in
-                the project&apos;s ideation inbox to promote whenever you like.
+                <strong>Build it now</strong> starts a loop immediately (or at the time you schedule).{' '}
+                <strong>Queue in inbox</strong> parks it in the project&apos;s ideation inbox to promote whenever you
+                like.
               </p>
               {build.isError && build.error instanceof PipelineApiError ? (
                 <UsageWarningBanner
                   message={build.error.message}
                   breaches={build.error.breaches}
                   pending={build.isPending}
-                  onProceed={() => build.mutate({ acknowledgeRisks: true })}
+                  onProceed={() => build.mutate({ acknowledgeRisks: true, schedule })}
                   onCancel={() => build.reset()}
                   onSchedule={(trigger) => build.mutate({ schedule: trigger })}
                   schedulePending={build.isPending}
