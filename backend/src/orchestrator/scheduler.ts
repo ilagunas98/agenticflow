@@ -75,6 +75,41 @@ async function writeScheduleLastRun(projectId: string, log: ScheduleRunLog): Pro
   await fs.writeFile(paths.scheduleLastRunPath(projectId), JSON.stringify(log, null, 2), 'utf8');
 }
 
+/**
+ * Appends one entry to `schedule/runs.jsonl` — the append-only counterpart of
+ * `writeScheduleLastRun`'s overwrite-only snapshot, mirroring
+ * `pipelineStore.ts`'s `appendHistory` exactly (mkdir, then a single
+ * `\n`-terminated JSON line via `fs.appendFile`). Never truncated or pruned
+ * here; unbounded growth is the same accepted trade `history.jsonl` already
+ * makes.
+ */
+export async function appendScheduleRun(projectId: string, log: ScheduleRunLog): Promise<void> {
+  const full = scheduleRunLogSchema.parse(log);
+  await fs.mkdir(paths.scheduleDir(projectId), { recursive: true });
+  await fs.appendFile(paths.scheduleHistoryPath(projectId), `${JSON.stringify(full)}\n`, 'utf8');
+}
+
+/**
+ * Reads `schedule/runs.jsonl`, most recent first. Returns `[]` when the file
+ * doesn't exist yet (no run has ever fired), mirroring `readHistory`'s
+ * `pathExists`-gated read. Default limit of 20 matches `SchedulePanel`'s
+ * expected page size for callers that don't specify one.
+ */
+export async function readScheduleHistory(
+  projectId: string,
+  opts: { limit?: number } = {},
+): Promise<ScheduleRunLog[]> {
+  const limit = opts.limit ?? 20;
+  const p = paths.scheduleHistoryPath(projectId);
+  if (!(await pathExists(p))) return [];
+  const raw = await fs.readFile(p, 'utf8');
+  const entries = raw
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .map((line) => scheduleRunLogSchema.parse(JSON.parse(line)));
+  return entries.reverse().slice(0, limit);
+}
+
 type WindowName = 'five_hour' | 'seven_day';
 
 function windowFor(trigger: ScheduleTrigger): WindowName | undefined {
@@ -413,12 +448,15 @@ export async function isDue(task: ScheduledTask, now: Date): Promise<boolean> {
  * retried forever — there is no automatic retry, matching the posture of a
  * failed `scheduleAutoAdvance` (the stage is left `pending` for a human).
  */
-/** Writes `schedule/last-run.json` and publishes it, in that order — three
- * outcomes (fired, too overdue, failed to start) all record themselves the
- * same way, so a failed automatic run is visible even to nobody watching the
- * stream. */
+/** Writes `schedule/last-run.json`, appends the same entry to
+ * `schedule/runs.jsonl`, and publishes it, in that order — three outcomes
+ * (fired, too overdue, failed to start) all record themselves the same way,
+ * so a failed automatic run is visible even to nobody watching the stream,
+ * and now also survives in the history log rather than only the latest
+ * snapshot. */
 async function recordRun(projectId: string, log: ScheduleRunLog): Promise<void> {
   await writeScheduleLastRun(projectId, log);
+  await appendScheduleRun(projectId, log);
   eventBus.publish({
     type: 'schedule_fired',
     projectId,

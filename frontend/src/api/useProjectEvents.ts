@@ -130,6 +130,13 @@ export function useProjectEvents(projectId: string | undefined) {
       ) {
         void queryClient.invalidateQueries({ queryKey: ['schedule', projectId] });
       }
+      // schedule_fired is the only one of the four schedule_* events above that
+      // produces a new schedule/history run-log entry (created/cancelled never
+      // fire, retry_suggested only records a suggestion) — invalidate the
+      // bounded history list SchedulePanel shows separately from current state.
+      if (event.type === 'schedule_fired') {
+        void queryClient.invalidateQueries({ queryKey: ['scheduleHistory', projectId] });
+      }
       // The human-facing toggle (or, in principle, a system actor) just
       // changed this loop's Autonomous Mode flag — patch the already-cached
       // `GET /:id/state` response in place rather than a full refetch, mirroring

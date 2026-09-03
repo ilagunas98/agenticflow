@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type ScheduleInfo, type ScheduleTrigger, type Stage } from '../api/client';
+import { api, type ScheduleInfo, type ScheduleRunLog, type ScheduleTrigger, type Stage } from '../api/client';
 
 function humanizeStage(stage: Stage): string {
   return stage
@@ -44,6 +44,10 @@ function timeAgo(iso: string): string {
   return `${Math.round(hours / 24)}d ago`;
 }
 
+function truncate(text: string, max = 60): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
 /**
  * One project's Task Scheduler state: the single pending task (there is at most
  * one — creating another silently replaces it), the last fire attempt, and any
@@ -53,9 +57,11 @@ function timeAgo(iso: string): string {
  * `SchedulePage`, so the two can never drift out of agreement about what a
  * scheduled task looks like.
  *
- * **This is current state, not a log.** `schedule/last-run.json` is overwritten
- * on every fire attempt, exactly like `retention/log.json`, so "Last run" is
- * the only run the backend still remembers — there is no history to show.
+ * `task`/`lastRun` (from `GET /:id/schedule`) are current state, not a log —
+ * `schedule/last-run.json` is overwritten on every fire attempt, exactly like
+ * `retention/log.json`. There is now also a bounded log: `GET /:id/schedule/history`
+ * appends a `ScheduleRunLog` on every fire attempt (server-capped at 100), and
+ * this panel shows the most recent 5 of them below "Last run" as "Recent runs".
  */
 export function SchedulePanel({
   projectId,
@@ -72,6 +78,11 @@ export function SchedulePanel({
   const scheduleQuery = useQuery({
     queryKey: ['schedule', projectId],
     queryFn: () => api.getSchedule(projectId),
+  });
+
+  const historyQuery = useQuery({
+    queryKey: ['scheduleHistory', projectId],
+    queryFn: () => api.getScheduleHistory(projectId, 5),
   });
 
   const cancel = useMutation({
@@ -192,12 +203,42 @@ export function SchedulePanel({
 
           {info.lastRun && (
             <div style={{ marginTop: 'var(--space-3)' }}>
-              <div className="field-label">Last run (the only one kept)</div>
+              <div className="field-label">Last run</div>
               <div className="mono muted" style={{ fontSize: '0.78rem' }}>
                 {humanizeStage(info.lastRun.stage)} · {info.lastRun.loopId} ·{' '}
                 {info.lastRun.ok ? 'started ok' : 'failed'} · {timeAgo(info.lastRun.at)}
               </div>
               {info.lastRun.error && <p className="callout-error">{info.lastRun.error}</p>}
+            </div>
+          )}
+
+          {(historyQuery.data?.entries?.length ?? 0) > 0 && (
+            <div style={{ marginTop: 'var(--space-3)' }}>
+              <div className="field-label">Recent runs</div>
+              <div className="help-table-wrap">
+                <table className="help-table">
+                  <thead>
+                    <tr>
+                      <th>Trigger</th>
+                      <th>Due reason</th>
+                      <th>When</th>
+                      <th>Outcome</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {historyQuery.data!.entries.map((entry: ScheduleRunLog) => (
+                      <tr key={`${entry.taskId}-${entry.at}`}>
+                        <td className="mono">{describeTrigger(entry.trigger)}</td>
+                        <td className="muted">{entry.dueReason ?? '—'}</td>
+                        <td className="mono muted">{timeAgo(entry.at)}</td>
+                        <td className="mono" style={{ color: entry.ok ? 'var(--text-secondary)' : 'var(--diff-del)' }}>
+                          {entry.ok ? '✓ ok' : `✗ ${truncate(entry.error ?? 'failed')}`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 

@@ -853,6 +853,8 @@ export const api = {
   // decision (`ReviewInput.schedule` on `review()` above) or by
   // `POST /:id/loops`; `createSchedule` is the standalone path.
   getSchedule: (id: string) => request<ScheduleInfo>(`/api/projects/${id}/schedule`),
+  getScheduleHistory: (id: string, limit?: number) =>
+    request<{ entries: ScheduleRunLog[] }>(`/api/projects/${id}/schedule/history${limit ? `?limit=${limit}` : ''}`),
   createSchedule: (id: string, input: { trigger: ScheduleTrigger; resume?: boolean }) =>
     request<ScheduledTask>(`/api/projects/${id}/schedule`, {
       method: 'POST',

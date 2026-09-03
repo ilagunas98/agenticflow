@@ -9,6 +9,7 @@ import {
   createScheduledTask,
   getRetryScheduleSuggestion,
   getScheduledTask,
+  readScheduleHistory,
   readScheduleLastRun,
 } from '../../orchestrator/scheduler.js';
 import { getProject, ProjectNotFoundError } from '../../projects/projectStore.js';
@@ -90,6 +91,28 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
       suggestion,
       usageHint,
     };
+  });
+
+  /**
+   * Append-only run history (orchestrator/scheduler.ts's `schedule/runs.jsonl`),
+   * distinct from `GET /:id/schedule`'s single `lastRun` snapshot. `limit` is
+   * clamped to [1, 100], mirroring `retention.ts`'s `keepLoops` query-param
+   * pattern; any non-numeric or invalid value is ignored and falls back to
+   * `readScheduleHistory`'s own default.
+   */
+  app.get('/:id/schedule/history', async (request) => {
+    const { id } = request.params as { id: string };
+    const { limit } = request.query as { limit?: string };
+    await requireProject(app, id);
+
+    const parsedLimit = limit !== undefined ? Number(limit) : undefined;
+    const entries = await readScheduleHistory(id, {
+      limit:
+        parsedLimit !== undefined && Number.isFinite(parsedLimit)
+          ? Math.min(Math.max(1, Math.trunc(parsedLimit)), 100)
+          : undefined,
+    });
+    return { entries };
   });
 
   app.post('/:id/schedule', async (request, reply) => {

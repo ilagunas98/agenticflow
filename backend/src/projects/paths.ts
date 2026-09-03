@@ -258,6 +258,11 @@ export function scheduleLastRunPath(projectId: string): string {
   return path.join(scheduleDir(projectId), 'last-run.json');
 }
 
+/** Append-only run history (JSONL), sibling of task.json/last-run.json. Never truncated automatically — matches history.jsonl's own precedent of unbounded growth. */
+export function scheduleHistoryPath(projectId: string): string {
+  return path.join(scheduleDir(projectId), 'runs.jsonl');
+}
+
 /**
  * At most one pending consent-gated retry suggestion per project (see
  * `RetryScheduleSuggestion`) — a sibling of `task.json` in the same

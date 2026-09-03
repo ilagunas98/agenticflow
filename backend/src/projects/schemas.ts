@@ -499,7 +499,13 @@ export const retryScheduleSuggestionSchema = z.object({
 });
 export type RetryScheduleSuggestion = z.infer<typeof retryScheduleSuggestionSchema>;
 
-/** Overwritten on every fire attempt (success or failure) — like `retention/log.json`. */
+/**
+ * Overwritten on every fire attempt (success or failure) — like `retention/log.json`.
+ * Also doubles as the append-only history entry shape written to
+ * `schedule/runs.jsonl` (orchestrator/scheduler.ts's `appendScheduleRun`) — same
+ * fields, just persisted twice: once as the latest snapshot, once as a line in
+ * the log.
+ */
 export const scheduleRunLogSchema = z.object({
   at: z.string(),
   ok: z.boolean(),

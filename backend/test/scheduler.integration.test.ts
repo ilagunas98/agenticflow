@@ -18,11 +18,13 @@ import {
   startStage,
 } from '../src/orchestrator/orchestrator.js';
 import {
+  appendScheduleRun,
   cancelScheduledTask,
   createScheduledTask,
   evaluateDue,
   getScheduledTask,
   isDue,
+  readScheduleHistory,
   readScheduleLastRun,
   tickSchedulerOnce,
 } from '../src/orchestrator/scheduler.js';
@@ -34,6 +36,7 @@ import {
   planSubmissionSchema,
   type PipelineState,
   type ScheduledTask,
+  type ScheduleRunLog,
   type ScheduleTrigger,
 } from '../src/projects/schemas.js';
 import { callSdkTool } from './testHelpers.js';
@@ -51,7 +54,16 @@ const PROJECT_UNIT = 'test-scheduler-unit';
 const PROJECT_INTEGRATION = 'test-scheduler-integration';
 const PROJECT_ROUTES = 'test-scheduler-routes';
 const PROJECT_LOOP_BODY = 'test-scheduler-loop-body';
-const ALL_PROJECT_IDS = [PROJECT_UNIT, PROJECT_INTEGRATION, PROJECT_ROUTES, PROJECT_LOOP_BODY];
+const PROJECT_HISTORY = 'test-scheduler-history';
+const PROJECT_HISTORY_CLAMP = 'test-scheduler-history-clamp';
+const ALL_PROJECT_IDS = [
+  PROJECT_UNIT,
+  PROJECT_INTEGRATION,
+  PROJECT_ROUTES,
+  PROJECT_LOOP_BODY,
+  PROJECT_HISTORY,
+  PROJECT_HISTORY_CLAMP,
+];
 
 function fakeState(overrides: Partial<PipelineState> = {}): PipelineState {
   return {
@@ -789,6 +801,355 @@ describe('Task Scheduler: orchestrator/scheduler.ts', () => {
       const after = await loadState(PROJECT_ROUTES);
       expect(after?.currentStage).toBe('PLANNING');
       expect(after?.currentStatus).toBe('pending');
+    });
+  });
+
+  /**
+   * loop-0010: scheduler task history persistence. `schedule/last-run.json`
+   * was, until now, the *only* record of a fire — overwritten on every
+   * attempt, so a second fire silently erased the first. `appendScheduleRun`/
+   * `readScheduleHistory` add an append-only `schedule/runs.jsonl` alongside
+   * it, written from the same `recordRun` chokepoint every one of
+   * `runDueTask`'s three outcomes already goes through (fired, too overdue,
+   * failed to start) — so this suite drives all three through the *real* fire
+   * path (`tickSchedulerOnce` → `runDueTask` → `recordRun`) rather than
+   * calling `appendScheduleRun` directly, except where noted.
+   */
+  describe('scheduled task run history (schedule/runs.jsonl)', () => {
+    let app: FastifyInstance;
+
+    const historyRuns: string[] = [];
+
+    const planningFn: QueryFn = async function* ({ options }) {
+      historyRuns.push('PLANNING');
+      const submission = planSubmissionSchema.parse({
+        markdown: '# Plan\n\nHistory fixture.',
+        summary: 'history plan',
+        risks: [],
+        openQuestions: [],
+      });
+      await callSdkTool(options!.mcpServers!.submissions as any, SUBMIT_PLAN_TOOL, submission);
+      yield {
+        type: 'result',
+        subtype: 'success',
+        session_id: 'fake-planning-history',
+        uuid: 'res-fake-planning-history',
+        duration_ms: 1,
+        duration_api_ms: 1,
+        is_error: false,
+        num_turns: 1,
+        result: 'done',
+        stop_reason: 'tool_use',
+        total_cost_usd: 0.01,
+        usage: {},
+        modelUsage: {},
+        permission_denials: [],
+      } as any;
+    };
+
+    // A fired stage start is fire-and-forget (startStage returns as soon as
+    // the handler is kicked off, not once it finishes), exactly like
+    // scheduleAutoAdvance — so a successful fire needs polling before its
+    // downstream effects (the fake Claude call, the PLAN_REVIEW transition)
+    // are observable, mirroring the 'end-to-end' describe's own waitForStage.
+    async function waitForStage(stage: string, timeoutMs = 5000): Promise<void> {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        const state = await loadState(PROJECT_HISTORY);
+        if (state?.currentStage === stage && state.currentStatus !== 'running') return;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const state = await loadState(PROJECT_HISTORY);
+      throw new Error(
+        `timed out waiting for ${stage}; stuck at ${state?.currentStage}/${state?.currentStatus}`,
+      );
+    }
+
+    beforeAll(async () => {
+      // Re-registering is harmless (registerStageHandler just replaces the map
+      // entry) and keeps this describe self-contained rather than depending on
+      // the 'end-to-end' describe above having run first.
+      registerStageHandler('PLANNING', new PlanningStageHandler(new ClaudeClient(planningFn)));
+
+      app = await buildServer();
+      await app.ready();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/projects',
+        payload: { name: 'Test Scheduler History', description: 'History fixture.' },
+      });
+      expect(res.statusCode).toBe(201);
+    });
+
+    afterAll(async () => {
+      await app.close();
+    });
+
+    it('GET /:id/schedule/history returns an empty array before any task has ever fired', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/projects/${PROJECT_HISTORY}/schedule/history`,
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ entries: [] });
+    });
+
+    it('GET /:id/schedule/history 404s for an unknown project, the same requireProject guard as GET /:id/schedule', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/projects/does-not-exist/schedule/history',
+      });
+      expect(res.statusCode).toBe(404);
+
+      // Same guard, same status, on the sibling route — kept side by side so a
+      // change to one's error shape without the other doesn't slip through.
+      const sibling = await app.inject({
+        method: 'GET',
+        url: '/api/projects/does-not-exist/schedule',
+      });
+      expect(sibling.statusCode).toBe(404);
+    });
+
+    /**
+     * THE regression assertion this whole feature exists for. Against the
+     * pre-change code path — where `recordRun` called only
+     * `writeScheduleLastRun` — two fire cycles would leave `runs.jsonl`
+     * missing entirely (or, if it existed, with exactly one line no matter how
+     * many times the task fired), because nothing ever appended to it. Reading
+     * the raw file directly (rather than only asserting on
+     * `readScheduleHistory`'s return value) is deliberate: it exercises the
+     * actual on-disk append-only behavior, not just that some function
+     * returns a plausible-looking array.
+     */
+    it('two consecutive fire cycles append two distinct lines to runs.jsonl, not one overwritten line', async () => {
+      const loopRes = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${PROJECT_HISTORY}/loops`,
+        payload: { title: 'History idea', ideaMarkdown: 'Exercise run history.' },
+      });
+      expect(loopRes.statusCode).toBe(201);
+
+      const state = await loadState(PROJECT_HISTORY);
+      expect(state?.currentStage).toBe('PLANNING');
+      expect(state?.currentStatus).toBe('pending');
+
+      const historyPath = paths.scheduleHistoryPath(PROJECT_HISTORY);
+      // Nothing has ever fired for this project: the file doesn't exist yet.
+      await expect(fs.stat(historyPath)).rejects.toThrow();
+
+      // Two "too overdue" fire cycles: deterministic, no stage handler
+      // dependency, and — critically — each is its own separate
+      // tickSchedulerOnce call, exactly like two independent poll ticks would
+      // see in production.
+      const overdueAt = new Date(Date.now() - 3 * 24 * 3600_000).toISOString();
+
+      await createScheduledTask(PROJECT_HISTORY, state!, { type: 'at', runAt: overdueAt });
+      await tickSchedulerOnce(new Date());
+      const afterFirst = (await fs.readFile(historyPath, 'utf8'))
+        .trim()
+        .split('\n')
+        .filter(Boolean);
+      expect(afterFirst).toHaveLength(1);
+
+      const stateAfterFirst = await loadState(PROJECT_HISTORY);
+      await createScheduledTask(PROJECT_HISTORY, stateAfterFirst!, { type: 'at', runAt: overdueAt });
+      await tickSchedulerOnce(new Date());
+      const afterSecond = (await fs.readFile(historyPath, 'utf8'))
+        .trim()
+        .split('\n')
+        .filter(Boolean);
+
+      // The load-bearing assertion: two lines, not one.
+      expect(afterSecond).toHaveLength(2);
+      // The first line is untouched by the second fire — proof this is an
+      // append, not a rewrite of the same record.
+      expect(afterSecond[0]).toBe(afterFirst[0]);
+      expect(afterSecond[1]).not.toBe(afterSecond[0]);
+
+      // Neither too-overdue fire actually starts the stage.
+      const after = await loadState(PROJECT_HISTORY);
+      expect(after?.currentStage).toBe('PLANNING');
+      expect(after?.currentStatus).toBe('pending');
+    });
+
+    it('schedule/last-run.json is unaffected: still overwritten with only the single latest run', async () => {
+      const lastRun = await readScheduleLastRun(PROJECT_HISTORY);
+      expect(lastRun?.ok).toBe(false);
+      expect(lastRun?.dueReason).toBe('deadline');
+
+      const history = await readScheduleHistory(PROJECT_HISTORY);
+      expect(history).toHaveLength(2);
+      // last-run.json always matches the single most recent history entry...
+      expect(lastRun?.at).toBe(history[0]?.at);
+      // ...and, unlike runs.jsonl, is a single object rather than a growing
+      // collection — the additive change did not touch this file's shape or
+      // its overwrite-on-every-fire behavior.
+      expect(Array.isArray(lastRun)).toBe(false);
+    });
+
+    /**
+     * A genuine failure outcome — distinct from "too overdue" — via the real
+     * fire path: `resume: true` against a stage that has never run (so no SDK
+     * session was ever recorded) makes `startStage` throw synchronously,
+     * before any state mutation, which `runDueTask` catches and records as a
+     * failed run. Followed immediately by a real success on the same stage,
+     * using the fake PLANNING handler registered above.
+     */
+    it('drives a genuine (non-overdue) failure outcome, then a success, through the real fire path', async () => {
+      const state = await loadState(PROJECT_HISTORY);
+      expect(state?.currentStage).toBe('PLANNING');
+      expect(state?.currentStatus).toBe('pending');
+
+      await createScheduledTask(
+        PROJECT_HISTORY,
+        state!,
+        { type: 'at', runAt: new Date(Date.now() - 1000).toISOString() },
+        { resume: true },
+      );
+      await tickSchedulerOnce(new Date());
+
+      const failureRun = await readScheduleLastRun(PROJECT_HISTORY);
+      expect(failureRun?.ok).toBe(false);
+      expect(failureRun?.stage).toBe('PLANNING');
+      expect(failureRun?.dueReason).toBe('deadline');
+      // A genuine start failure, not the too-overdue message.
+      expect(failureRun?.error).not.toMatch(/overdue/i);
+      expect(failureRun?.error).toMatch(/session/i);
+
+      // The stage never actually started — the throw happens before any
+      // state mutation in startStage.
+      const afterFailure = await loadState(PROJECT_HISTORY);
+      expect(afterFailure?.currentStage).toBe('PLANNING');
+      expect(afterFailure?.currentStatus).toBe('pending');
+      expect(historyRuns).toEqual([]);
+
+      await createScheduledTask(PROJECT_HISTORY, afterFailure!, {
+        type: 'at',
+        runAt: new Date(Date.now() - 1000).toISOString(),
+      });
+      await tickSchedulerOnce(new Date());
+      await waitForStage('PLAN_REVIEW');
+
+      expect(historyRuns).toEqual(['PLANNING']);
+      const successRun = await readScheduleLastRun(PROJECT_HISTORY);
+      expect(successRun?.ok).toBe(true);
+      expect(successRun?.stage).toBe('PLANNING');
+
+      const afterSuccess = await loadState(PROJECT_HISTORY);
+      expect(afterSuccess?.currentStage).toBe('PLAN_REVIEW');
+    });
+
+    it('readScheduleHistory returns every fire newest-first, and respects a limit option', async () => {
+      const all = await readScheduleHistory(PROJECT_HISTORY);
+      // Two too-overdue fires + one genuine failure + one success = four.
+      expect(all).toHaveLength(4);
+      expect(all.map((r) => r.ok)).toEqual([true, false, false, false]);
+      expect(all.every((r) => r.stage === 'PLANNING')).toBe(true);
+
+      // Newest-first: each entry's `at` is >= the next one's.
+      for (let i = 0; i < all.length - 1; i++) {
+        expect(new Date(all[i]!.at).getTime()).toBeGreaterThanOrEqual(
+          new Date(all[i + 1]!.at).getTime(),
+        );
+      }
+
+      const limited = await readScheduleHistory(PROJECT_HISTORY, { limit: 2 });
+      expect(limited).toHaveLength(2);
+      expect(limited).toEqual(all.slice(0, 2));
+    });
+
+    it('GET /:id/schedule/history reflects the same entries, newest-first', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/projects/${PROJECT_HISTORY}/schedule/history`,
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.entries).toHaveLength(4);
+      expect(body.entries[0].ok).toBe(true);
+      expect(body.entries[0].stage).toBe('PLANNING');
+    });
+
+    it('?limit= non-numeric is ignored (falls back to the default), and limit=1 truncates to one entry', async () => {
+      const nonNumeric = await app.inject({
+        method: 'GET',
+        url: `/api/projects/${PROJECT_HISTORY}/schedule/history?limit=abc`,
+      });
+      expect(nonNumeric.statusCode).toBe(200);
+      // Default (20) exceeds the 4 entries on disk, so a non-numeric value
+      // being ignored shows up as "everything", not an error or an empty set.
+      expect(nonNumeric.json().entries).toHaveLength(4);
+
+      const one = await app.inject({
+        method: 'GET',
+        url: `/api/projects/${PROJECT_HISTORY}/schedule/history?limit=1`,
+      });
+      expect(one.statusCode).toBe(200);
+      expect(one.json().entries).toHaveLength(1);
+      expect(one.json().entries[0].ok).toBe(true);
+    });
+  });
+
+  /**
+   * The route clamps `?limit=` to `[1, 100]`; proving the *upper* clamp needs
+   * more than 100 real entries on disk, which would be prohibitively slow to
+   * produce through the full fire path (each fire's `tickSchedulerOnce` scans
+   * every project in the shared test DATA_DIR). `appendScheduleRun` itself is
+   * already exercised via the real fire path above, so seeding history
+   * directly here tests only what this describe is actually about — the
+   * route's clamp — without re-testing append-only behavior a second time.
+   */
+  describe('GET /:id/schedule/history — ?limit= clamping at scale', () => {
+    let app: FastifyInstance;
+
+    function fakeRun(i: number): ScheduleRunLog {
+      return {
+        at: new Date(Date.now() - i * 1000).toISOString(),
+        ok: false,
+        taskId: `seed-${i}`,
+        loopId: 'loop-0001',
+        stage: 'PLANNING',
+        trigger: { type: 'at', runAt: new Date(Date.now() - 3 * 24 * 3600_000).toISOString() },
+        dueReason: 'deadline',
+        error: 'seeded fixture entry',
+      };
+    }
+
+    beforeAll(async () => {
+      app = await buildServer();
+      await app.ready();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/projects',
+        payload: { name: 'Test Scheduler History Clamp', description: 'Clamp fixture.' },
+      });
+      expect(res.statusCode).toBe(201);
+
+      for (let i = 0; i < 105; i++) {
+        await appendScheduleRun(PROJECT_HISTORY_CLAMP, fakeRun(i));
+      }
+    });
+
+    afterAll(async () => {
+      await app.close();
+    });
+
+    it('an oversized ?limit= clamps to 100, even though 105 entries exist on disk', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/projects/${PROJECT_HISTORY_CLAMP}/schedule/history?limit=9999`,
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().entries).toHaveLength(100);
+    });
+
+    it('with no limit at all, the default of 20 applies, well under the clamp', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/projects/${PROJECT_HISTORY_CLAMP}/schedule/history`,
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().entries).toHaveLength(20);
     });
   });
 });
