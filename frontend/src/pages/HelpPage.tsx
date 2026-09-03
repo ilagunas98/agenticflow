@@ -853,8 +853,8 @@ export function HelpPage() {
               stops waiting for a clock and waits for you instead, ready to start whenever you press Start.
             </p>
             <p className="callout-info">
-              These pages show the current state, not a history. Only the most recent run is kept per project, so
-              &ldquo;Last run&rdquo; is the last one attempted, not a log of everything that ever fired.
+              &ldquo;Last run&rdquo; is still just the most recent attempt, but each page now also lists a short
+              &ldquo;Recent runs&rdquo; history below it. There is no way yet to see anything further back in the GUI.
             </p>
 
             <div className="help-table-wrap">
