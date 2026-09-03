@@ -773,7 +773,8 @@ export function HelpPage() {
             </p>
             <p>
               The same picker also appears on the Submit page, next to <strong>Build it now</strong> — so a brand
-              new loop&apos;s Planning stage can be deferred too, not just the stages after a review gate.
+              new loop&apos;s Planning stage can be deferred too, not just the stages after a review gate. The
+              ideation inbox&apos;s <strong>Start loop</strong> button offers it too, for the same reason.
             </p>
 
             <h3>What gets deferred, and what doesn&apos;t</h3>
