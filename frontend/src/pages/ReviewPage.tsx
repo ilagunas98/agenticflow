@@ -48,16 +48,48 @@ function rewindOptions(gate: Stage): Stage[] {
   return STAGES.slice(0, sourceIndex).filter((s) => ['PLANNING', 'AGENT_DESIGN', 'IMPLEMENTATION', 'BUGFIX'].includes(s));
 }
 
+/** A question's local answer state — `option` is the selected radio's
+ * value (empty when none picked), `custom` is the free-text textarea. */
+interface QuestionAnswerState {
+  option: string;
+  custom: string;
+}
+
+/**
+ * Derives the `questionAnswers` array to submit from the reviewer's local
+ * per-question state. A question with neither an option nor custom text is
+ * omitted entirely — silence isn't an answer.
+ */
+function deriveQuestionAnswers(
+  openQuestions: Array<{ question: string; options: string[] }>,
+  answers: Record<number, QuestionAnswerState>,
+): Array<{ question: string; answer: string }> {
+  const result: Array<{ question: string; answer: string }> = [];
+  for (const [key, state] of Object.entries(answers)) {
+    const index = Number(key);
+    const question = openQuestions[index];
+    if (!question) continue;
+    const option = state.option.trim();
+    const custom = state.custom.trim();
+    if (!option && !custom) continue;
+    const answer = option && custom ? `${option} — ${custom}` : option || custom;
+    result.push({ question: question.question, answer });
+  }
+  return result;
+}
+
 function ReviewActions({
   projectId,
   gate,
   canEditContent,
   editedContent,
+  questionAnswers,
 }: {
   projectId: string;
   gate: Stage;
   canEditContent: boolean;
   editedContent?: string;
+  questionAnswers?: Array<{ question: string; answer: string }>;
 }) {
   const queryClient = useQueryClient();
   const [notes, setNotes] = useState('');
@@ -103,8 +135,8 @@ function ReviewActions({
       runReview(
         withSchedule(
           canEditContent && editedContent !== undefined
-            ? { status: 'edited', editedContent }
-            : { status: 'approved' },
+            ? { status: 'edited', editedContent, questionAnswers }
+            : { status: 'approved', questionAnswers },
         ),
       ),
   };
@@ -113,7 +145,12 @@ function ReviewActions({
     isPending: submitReview.isPending,
     mutate: () =>
       runReview(
-        withSchedule({ status: 'rejected', notes: notes || undefined, rewindTo: rewindTo || undefined }),
+        withSchedule({
+          status: 'rejected',
+          notes: notes || undefined,
+          rewindTo: rewindTo || undefined,
+          questionAnswers,
+        }),
       ),
   };
 
@@ -207,11 +244,18 @@ function PlanReview({ projectId, loopId }: { projectId: string; loopId: string }
   const planQuery = useQuery({ queryKey: ['plan', projectId, loopId], queryFn: () => api.getPlan(projectId, loopId) });
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const [questionState, setQuestionState] = useState<Record<number, QuestionAnswerState>>({});
 
   if (planQuery.isLoading) return <p className="muted">Loading plan…</p>;
   if (planQuery.isError || !planQuery.data) return <p className="callout-error">Could not load the plan.</p>;
 
   const { frontmatter, markdown } = planQuery.data;
+  const openQuestions = frontmatter.openQuestions ?? [];
+
+  const setOption = (index: number, option: string) =>
+    setQuestionState((prev) => ({ ...prev, [index]: { option, custom: prev[index]?.custom ?? '' } }));
+  const setCustom = (index: number, custom: string) =>
+    setQuestionState((prev) => ({ ...prev, [index]: { option: prev[index]?.option ?? '', custom } }));
 
   return (
     <div>
@@ -229,14 +273,43 @@ function PlanReview({ projectId, loopId }: { projectId: string; loopId: string }
           </ul>
         </div>
       )}
-      {Array.isArray(frontmatter.openQuestions) && frontmatter.openQuestions.length > 0 && (
+      {openQuestions.length > 0 && (
         <div className="section">
           <div className="section-title">Open questions</div>
-          <ul style={{ margin: 0, paddingLeft: '1.2em', color: 'var(--text-secondary)' }}>
-            {frontmatter.openQuestions.map((q, i) => (
-              <li key={i}>{String(q)}</li>
-            ))}
-          </ul>
+          {openQuestions.map((q, i) => {
+            const state = questionState[i];
+            return (
+              <div key={i} className="card card-tight" style={{ marginBottom: 'var(--space-3)' }}>
+                <p style={{ margin: 0 }}>{q.question}</p>
+                {q.options.length > 0 && (
+                  <div className="row" style={{ gap: 6, marginTop: 'var(--space-2)' }}>
+                    {q.options.map((option) => {
+                      const checked = state?.option === option;
+                      return (
+                        <label key={option} className={`checkbox-pill${checked ? ' checked' : ''}`}>
+                          <input
+                            type="radio"
+                            name={`question-${i}`}
+                            checked={checked}
+                            onChange={() => setOption(i, option)}
+                          />{' '}
+                          {option}
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+                <label className="field" style={{ marginTop: 'var(--space-2)' }}>
+                  <span className="field-label">Additional detail (optional)</span>
+                  <textarea
+                    value={state?.custom ?? ''}
+                    onChange={(e) => setCustom(i, e.target.value)}
+                    rows={2}
+                  />
+                </label>
+              </div>
+            );
+          })}
         </div>
       )}
       {Array.isArray(frontmatter.stageEstimates) && frontmatter.stageEstimates.length > 0 && (
@@ -279,7 +352,13 @@ function PlanReview({ projectId, loopId }: { projectId: string; loopId: string }
         </div>
       )}
 
-      <ReviewActions projectId={projectId} gate="PLAN_REVIEW" canEditContent={editing} editedContent={editing ? draft : undefined} />
+      <ReviewActions
+        projectId={projectId}
+        gate="PLAN_REVIEW"
+        canEditContent={editing}
+        editedContent={editing ? draft : undefined}
+        questionAnswers={deriveQuestionAnswers(openQuestions, questionState)}
+      />
     </div>
   );
 }

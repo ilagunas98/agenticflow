@@ -242,17 +242,41 @@ export const stageTokenEstimateSchema = z.object({
 });
 export type StageTokenEstimate = z.infer<typeof stageTokenEstimateSchema>;
 
+/**
+ * One open question Planning wants a human reviewer to weigh in on.
+ * `options` is zero or more concrete answer choices the reviewer can pick
+ * from with one click — empty when the question is genuinely open-ended and
+ * the reviewer should type a free-text answer instead.
+ */
+export const planOpenQuestionSchema = z.object({
+  question: z.string().min(1),
+  options: z.array(z.string().min(1)).default([]),
+});
+export type PlanOpenQuestion = z.infer<typeof planOpenQuestionSchema>;
+
 export const planSubmissionSchema = z.object({
   markdown: z.string().min(1),
   summary: z.string().min(1),
   risks: z.array(z.string()).default([]),
-  openQuestions: z.array(z.string()).default([]),
+  openQuestions: z.array(planOpenQuestionSchema).default([]),
   // `.default([])` is load-bearing: existing plan.md frontmatter and every
   // existing caller that parses a plan submission without this field must
   // keep working unchanged.
   stageEstimates: z.array(stageTokenEstimateSchema).default([]),
 });
 export type PlanSubmission = z.infer<typeof planSubmissionSchema>;
+
+/**
+ * A PLAN_REVIEW reviewer's answer to one of Planning's `openQuestions`. Folded
+ * into `plan.md`'s body on approve/edit (orchestrator.ts's
+ * `mergeQuestionAnswersIntoPlan`) or into the rejection notes on reject, so a
+ * resumed Planning retry sees what the reviewer said.
+ */
+export const questionAnswerSchema = z.object({
+  question: z.string().min(1),
+  answer: z.string().min(1),
+});
+export type QuestionAnswer = z.infer<typeof questionAnswerSchema>;
 
 export const sessionMetaSchema = z.object({
   sdkSessionId: z.string(),
@@ -269,6 +293,12 @@ export const reviewDecisionSchema = z.object({
   editedContent: z.string().optional(),
   notes: z.string().optional(),
   rewindTo: stageSchema.optional(),
+  /**
+   * PLAN_REVIEW's reviewer answers to Planning's structured `openQuestions`.
+   * Persisted here regardless of status; only a non-rejected decision also
+   * folds them into `plan.md` itself (see orchestrator.ts's `applyReview`).
+   */
+  questionAnswers: z.array(questionAnswerSchema).optional(),
   decidedAt: z.string(),
   decidedBy: z.string().default('local-user'),
 });

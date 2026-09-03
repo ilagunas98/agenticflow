@@ -540,7 +540,7 @@ export interface PlanArtifact {
   frontmatter: {
     summary?: string;
     risks?: string[];
-    openQuestions?: string[];
+    openQuestions?: Array<{ question: string; options: string[] }>;
     /** Per-stage token estimates for the loop's remaining Claude stages. */
     stageEstimates?: Array<{ stage: string; estimatedTokens: number; rationale: string }>;
   } & Record<string, unknown>;
@@ -602,6 +602,8 @@ export interface ReviewInput {
   schedule?: ScheduleTrigger;
   /** Resubmit past a 409 `high_usage_warning` from this same call. */
   acknowledgeRisks?: boolean;
+  /** PLAN_REVIEW only: reviewer answers to the plan's open questions, keyed by question text. */
+  questionAnswers?: Array<{ question: string; answer: string }>;
 }
 
 export interface UsageWindow {

@@ -136,7 +136,10 @@ const PLANNING_STATIC =
   'any files yourself; planning stages never modify code.\n\n' +
   REPO_MAP_INSTRUCTION +
   '\n\nAlso use `submit_plan`\'s `stageEstimates` field to estimate remaining-stage token usage for the ' +
-  'stages still ahead in this loop, using any historical calibration data you are given as a guide.';
+  'stages still ahead in this loop, using any historical calibration data you are given as a guide.' +
+  '\n\nFor each open question, fill `options` with a short list of concrete choices when the answer space is ' +
+  'reasonably enumerable (e.g. a choice of library, a yes/no policy decision, a naming convention), and leave ' +
+  'it empty when the question is genuinely open-ended (e.g. "what should the rate limit be?").';
 
 /**
  * Assembles the Planning stage's context from files already on disk: the

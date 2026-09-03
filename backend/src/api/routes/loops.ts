@@ -15,6 +15,25 @@ async function readIfExists(p: string): Promise<string | undefined> {
   }
 }
 
+/**
+ * Normalizes `plan.md`'s `openQuestions` frontmatter into the current
+ * `{question, options}` shape for the API response. This is the ONLY place
+ * backward compatibility for legacy plain-string `openQuestions` (written
+ * before this loop's schema change) is handled — the on-disk file itself is
+ * never rewritten.
+ */
+function normalizeOpenQuestions(raw: unknown): Array<{ question: string; options: string[] }> {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((entry) => {
+    if (typeof entry === 'string') return { question: entry, options: [] };
+    const obj = (entry ?? {}) as { question?: unknown; options?: unknown };
+    return {
+      question: typeof obj.question === 'string' ? obj.question : '',
+      options: Array.isArray(obj.options) ? obj.options.filter((o): o is string => typeof o === 'string') : [],
+    };
+  });
+}
+
 const editAgentBody = z.object({
   description: z.string().min(1),
   systemPrompt: z.string().min(1),
@@ -38,8 +57,9 @@ export async function loopsRoutes(app: FastifyInstance): Promise<void> {
       reply.code(404);
       return { error: 'No plan found for this loop.' };
     }
-    const { data, content } = readFrontmatterDoc(raw);
-    return { frontmatter: data, markdown: content };
+    const { data, content } = readFrontmatterDoc<Record<string, unknown>>(raw);
+    const frontmatter = { ...data, openQuestions: normalizeOpenQuestions(data.openQuestions) };
+    return { frontmatter, markdown: content };
   });
 
   app.get('/:id/loops/:loopId/agent-team', async (request, reply) => {

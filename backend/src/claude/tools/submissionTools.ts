@@ -77,7 +77,17 @@ export function buildSubmissionsServer(ctx: SubmissionContext): SubmissionServer
       summary: z.string().min(1).describe('One or two sentence summary of the plan for a status view.'),
       risks: z.array(z.string()).default([]).describe('Key risks or open concerns with this plan.'),
       openQuestions: z
-        .array(z.string())
+        .array(
+          z.object({
+            question: z.string().min(1).describe('The question needing a human answer.'),
+            options: z
+              .array(z.string().min(1))
+              .default([])
+              .describe(
+                'Zero or more concrete answer choices the reviewer can pick from with one click. Leave empty for a genuinely open-ended question — the reviewer can always type a free-text answer instead.',
+              ),
+          }),
+        )
         .default([])
         .describe('Questions a human reviewer should weigh in on before this plan is approved.'),
       stageEstimates: z

@@ -12,6 +12,7 @@ import * as paths from '../projects/paths.js';
 import { projectExists } from '../projects/projectStore.js';
 import {
   type PipelineState,
+  type QuestionAnswer,
   type ReviewDecision,
   type ScheduleTrigger,
 } from '../projects/schemas.js';
@@ -748,6 +749,35 @@ export interface ApplyReviewInput {
   rewindTo?: Stage;
   /** Defer the next stage's start instead of auto-advancing into it immediately. */
   schedule?: ScheduleTrigger;
+  /**
+   * PLAN_REVIEW's reviewer answers to Planning's structured `openQuestions`.
+   * Always persisted onto the decision; on a non-rejected PLAN_REVIEW
+   * decision they're also merged into `plan.md` itself (see
+   * `mergeQuestionAnswersIntoPlan`). On a rejected decision they're folded
+   * into the rejection notes instead, so a resumed Planning retry sees them.
+   */
+  questionAnswers?: QuestionAnswer[];
+}
+
+/**
+ * Renders a reviewer's answers to Planning's open questions as a Markdown
+ * section, prepended into `plan.md`'s body by `mergeQuestionAnswersIntoPlan`.
+ */
+export function renderQuestionAnswersSection(answers: QuestionAnswer[]): string {
+  const bullets = answers
+    .map((a) => `- **Q:** ${a.question}\n  **A:** ${a.answer}`)
+    .join('\n');
+  return `## Reviewer Answers to Open Questions\n\n${bullets}`;
+}
+
+/**
+ * Same content as `renderQuestionAnswersSection`, for appending to rejection
+ * notes — those are inlined as plain text into a resumed retry's revision
+ * turn (see contextAssembly.ts's `revisionTurn`), so the same Markdown
+ * bullets read fine there too.
+ */
+export function renderQuestionAnswersForNotes(answers: QuestionAnswer[]): string {
+  return renderQuestionAnswersSection(answers);
 }
 
 const REVIEW_JSON_PATH: Partial<Record<Stage, (projectId: string, loopId: string) => string>> = {
@@ -769,11 +799,22 @@ export async function applyReview(projectId: string, input: ApplyReviewInput): P
   }
 
   const gateStage = state.currentStage;
+
+  // Computed once and reused everywhere `input.notes` used to be read directly
+  // (the persisted decision and the history append) — on a rejection with
+  // reviewer Q&A, the rendered answers ride along with the human's own notes
+  // so a resumed retry sees both.
+  const notes =
+    input.status === 'rejected' && input.questionAnswers?.length
+      ? [input.notes, renderQuestionAnswersForNotes(input.questionAnswers)].filter(Boolean).join('\n\n')
+      : input.notes;
+
   const decision: ReviewDecision = {
     status: input.status,
     editedContent: input.editedContent,
-    notes: input.notes,
+    notes,
     rewindTo: input.rewindTo,
+    questionAnswers: input.questionAnswers,
     decidedAt: new Date().toISOString(),
     decidedBy: 'local-user',
   };
@@ -790,6 +831,10 @@ export async function applyReview(projectId: string, input: ApplyReviewInput): P
 
   if (input.status === 'edited' && input.editedContent !== undefined) {
     await applyEditedArtifact(projectId, state.currentLoopId, gateStage, input.editedContent);
+  }
+
+  if (gateStage === 'PLAN_REVIEW' && input.status !== 'rejected' && input.questionAnswers?.length) {
+    await mergeQuestionAnswersIntoPlan(projectId, state.currentLoopId, input.questionAnswers);
   }
 
   if (input.status === 'rejected') {
@@ -827,7 +872,7 @@ export async function applyReview(projectId: string, input: ApplyReviewInput): P
     toStage: nextStage,
     status: nextStatus,
     actor: 'human',
-    note: input.notes ?? `Review decision: ${input.status}`,
+    note: notes ?? `Review decision: ${input.status}`,
   });
 
   eventBus.publish({
@@ -892,6 +937,30 @@ async function applyEditedArtifact(
   const merged = { ...frontmatter, ...incoming.data, editedByReviewerAt: new Date().toISOString() };
 
   await fs.writeFile(planPath, writeFrontmatterDoc(merged, incoming.content), 'utf8');
+}
+
+/**
+ * Merges a PLAN_REVIEW reviewer's answers to Planning's open questions into
+ * `plan.md`, prepending a "Reviewer Answers to Open Questions" section
+ * *before* the plan's own body — not appended, because `MAX_INLINE_PLAN_CHARS`
+ * truncates from the tail when `plan.md` is inlined into later-stage prompts,
+ * and an appended section would risk never being seen by Agent Design or
+ * Implementation. Frontmatter is preserved unchanged. Runs after
+ * `applyEditedArtifact` so an edited body is already on disk before this reads it.
+ */
+async function mergeQuestionAnswersIntoPlan(
+  projectId: string,
+  loopId: string,
+  answers: QuestionAnswer[],
+): Promise<void> {
+  const planPath = paths.planMdPath(projectId, loopId);
+  if (!(await pathExists(planPath))) {
+    logger.warn({ projectId, loopId }, 'no plan.md found; skipping reviewer Q&A merge');
+    return;
+  }
+  const { data, content } = readFrontmatterDoc<Record<string, unknown>>(await fs.readFile(planPath, 'utf8'));
+  const mergedContent = `${renderQuestionAnswersSection(answers)}\n\n${content}`;
+  await fs.writeFile(planPath, writeFrontmatterDoc(data, mergedContent), 'utf8');
 }
 
 /**

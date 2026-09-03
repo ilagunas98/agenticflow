@@ -18,7 +18,12 @@ import {
 } from '../../orchestrator/orchestrator.js';
 import { LoopLifecycleError } from '../../orchestrator/loopLifecycle.js';
 import { isReviewGate, reviewOutcomeStage, type Stage } from '../../orchestrator/stateMachine.js';
-import { scheduleTriggerInputSchema, stageSchema, type PipelineState } from '../../projects/schemas.js';
+import {
+  questionAnswerSchema,
+  scheduleTriggerInputSchema,
+  stageSchema,
+  type PipelineState,
+} from '../../projects/schemas.js';
 import { formatZodIssues } from '../validation.js';
 
 /**
@@ -68,6 +73,9 @@ const reviewBody = z.object({
   // Part C's proactive usage gate — stripped out before the rest of the body
   // reaches `applyReview`, so it never leaks into `ApplyReviewInput`.
   acknowledgeRisks: z.boolean().optional(),
+  // PLAN_REVIEW's reviewer answers to Planning's structured openQuestions.
+  // See orchestrator.ts's `ApplyReviewInput.questionAnswers`.
+  questionAnswers: z.array(questionAnswerSchema).optional(),
 });
 
 /**
