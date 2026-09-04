@@ -14,14 +14,7 @@ import {
 function SourceBadge({ source }: { source: IdeationEntry['source'] }) {
   const isSuggestion = source === 'suggestion';
   return (
-    <span
-      className="badge"
-      style={
-        isSuggestion
-          ? { color: 'var(--accent-cyan)', background: 'rgba(34,211,238,0.1)', borderColor: 'rgba(34,211,238,0.25)' }
-          : { color: 'var(--accent-violet)', background: 'var(--accent-soft)', borderColor: 'var(--border-accent)' }
-      }
-    >
+    <span className={`badge ${isSuggestion ? 'badge-cyan' : 'badge-violet'}`}>
       {isSuggestion ? 'From repo scan' : 'You'}
     </span>
   );
@@ -29,21 +22,10 @@ function SourceBadge({ source }: { source: IdeationEntry['source'] }) {
 
 function StatusPill({ entry }: { entry: IdeationEntry }) {
   if (entry.status === 'consumed') {
-    return (
-      <span
-        className="badge"
-        style={{ color: 'var(--status-success)', background: 'var(--status-success-soft)', borderColor: 'rgba(52,211,153,0.25)' }}
-      >
-        {entry.loopId ?? 'consumed'}
-      </span>
-    );
+    return <span className="badge badge-success">{entry.loopId ?? 'consumed'}</span>;
   }
   if (entry.status === 'archived') {
-    return (
-      <span className="badge" style={{ color: 'var(--status-pending)', background: 'var(--status-pending-soft)' }}>
-        Archived
-      </span>
-    );
+    return <span className="badge badge-neutral">Archived</span>;
   }
   return null;
 }

@@ -29,18 +29,13 @@ export function UpdateBadge() {
   return (
     <Link
       to="/update"
-      className="badge"
+      className={`badge ${blocked ? 'badge-warn' : 'badge-cyan'}`}
       title={
         blocked
           ? `${data.behind} commit${data.behind === 1 ? '' : 's'} waiting, but something is in the way — open to see what.`
           : `${data.behind} commit${data.behind === 1 ? '' : 's'} waiting on ${data.remoteName}/${data.branch}`
       }
-      style={{
-        textDecoration: 'none',
-        color: blocked ? 'var(--status-review)' : 'var(--accent-cyan)',
-        background: blocked ? 'var(--status-review-soft)' : 'rgba(34,211,238,0.1)',
-        borderColor: blocked ? 'transparent' : 'rgba(34,211,238,0.25)',
-      }}
+      style={{ textDecoration: 'none' }}
     >
       <span className="badge-dot" aria-hidden />
       Update available · {data.behind}

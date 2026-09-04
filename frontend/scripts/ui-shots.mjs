@@ -27,7 +27,7 @@ const VIEWPORTS = [
   { name: 'mobile', width: 390, height: 844 },
 ]
 
-const STATIC_ROUTES = ['/', '/submit', '/help', '/update']
+const STATIC_ROUTES = ['/', '/submit', '/help', '/update', '/schedule']
 const PROJECT_ROUTES = [
   '/projects/:id',
   '/projects/:id/review',

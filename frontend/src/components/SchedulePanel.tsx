@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type ScheduleInfo, type ScheduleRunLog, type ScheduleTrigger, type Stage } from '../api/client';
+import { useLoopTitles } from '../lib/useLoopTitles';
 
 function humanizeStage(stage: Stage): string {
   return stage
@@ -96,6 +97,9 @@ export function SchedulePanel({
   const info: ScheduleInfo | undefined = scheduleQuery.data;
   const task = info?.task;
 
+  const loopIdsForTitles = [task?.loopId, info?.lastRun?.loopId].filter((id): id is string => Boolean(id));
+  const titles = useLoopTitles(projectId, loopIdsForTitles);
+
   return (
     <div className="section">
       <div className="spread" style={{ marginBottom: 'var(--space-3)' }}>
@@ -131,7 +135,8 @@ export function SchedulePanel({
                 <span className="muted">will start {describeTrigger(task.trigger)}</span>
               </div>
               <div className="mono muted" style={{ fontSize: '0.78rem' }}>
-                {task.loopId} · queued {timeAgo(task.createdAt)}
+                {task.loopId}
+                {titles[task.loopId] ? ` (${titles[task.loopId]})` : ''} · queued {timeAgo(task.createdAt)}
                 {task.resume ? ' · resumes the recorded session' : ''}
               </div>
 
@@ -205,7 +210,8 @@ export function SchedulePanel({
             <div style={{ marginTop: 'var(--space-3)' }}>
               <div className="field-label">Last run</div>
               <div className="mono muted" style={{ fontSize: '0.78rem' }}>
-                {humanizeStage(info.lastRun.stage)} · {info.lastRun.loopId} ·{' '}
+                {humanizeStage(info.lastRun.stage)} · {info.lastRun.loopId}
+                {titles[info.lastRun.loopId] ? ` (${titles[info.lastRun.loopId]})` : ''} ·{' '}
                 {info.lastRun.ok ? 'started ok' : 'failed'} · {timeAgo(info.lastRun.at)}
               </div>
               {info.lastRun.error && <p className="callout-error">{info.lastRun.error}</p>}

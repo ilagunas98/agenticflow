@@ -574,6 +574,19 @@ export interface BugfixReportArtifact {
   markdown: string;
 }
 
+/**
+ * The idea snapshot a loop was planned against (`loops/<loopId>/idea.md`),
+ * as served by `GET /:id/loops/:loopId/idea`. 404s (no snapshot — pruned by
+ * retention, or a loop that predates this feature) are a normal, permanent
+ * state, not an error to surface; see `lib/useLoopTitles.ts`, which is the
+ * one place that degrades a missing/failed fetch into "no title available".
+ */
+export interface LoopIdea {
+  ideaId?: string;
+  title?: string;
+  source?: string;
+}
+
 export interface KnowledgeEntry {
   id: string;
   loopId: string;
@@ -804,6 +817,8 @@ export const api = {
     request<ImplementationCompletion>(`/api/projects/${id}/loops/${loopId}/implementation/completion`),
   getBugfixReport: (id: string, loopId: string) =>
     request<BugfixReportArtifact>(`/api/projects/${id}/loops/${loopId}/bugfix/report`),
+  getLoopIdea: (id: string, loopId: string) =>
+    request<LoopIdea>(`/api/projects/${id}/loops/${loopId}/idea`),
 
   getKnowledge: (id: string, filter?: { category?: string; tag?: string }) => {
     const params = new URLSearchParams();

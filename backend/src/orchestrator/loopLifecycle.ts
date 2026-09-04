@@ -10,7 +10,7 @@ import { getProject, saveProject } from '../projects/projectStore.js';
 import type { IdeationEntry, PipelineState } from '../projects/schemas.js';
 import { loopDirName } from '../utils/ids.js';
 import { logger } from '../utils/logger.js';
-import { writeFrontmatterDoc } from '../utils/markdown.js';
+import { readFrontmatterDoc, writeFrontmatterDoc } from '../utils/markdown.js';
 import { setAutonomousMode } from './autonomousMode.js';
 import { LoopLifecycleError } from './errors.js';
 import { appendHistory, loadState, readHistory, saveState } from './pipelineStore.js';
@@ -154,6 +154,36 @@ export async function startLoop(projectId: string, input: StartLoopInput): Promi
   return state;
 }
 
+export interface LoopIdeaSnapshot {
+  ideaId?: string;
+  title?: string;
+  source?: string;
+}
+
+/**
+ * Reads a loop's immutable idea snapshot (`loops/<loopId>/idea.md`, written once
+ * by `startLoop`), via `utils/markdown.ts`'s real frontmatter parser rather than
+ * a hand-rolled regex. Returns `undefined` — never throws — when the file is
+ * absent: a loop pruned by retention, or one started before this snapshot
+ * existed, is a normal, expected state, not an error. This is the one place in
+ * the codebase that knows how to parse this file; `finalizeLoop` below and the
+ * `GET /:id/loops/:loopId/idea` route both call it instead of re-parsing the
+ * frontmatter themselves.
+ */
+export async function readLoopIdeaSnapshot(
+  projectId: string,
+  loopId: string,
+): Promise<LoopIdeaSnapshot | undefined> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(paths.loopIdeaPath(projectId, loopId), 'utf8');
+  } catch {
+    return undefined;
+  }
+  const { data } = readFrontmatterDoc<{ id?: string; title?: string; source?: string }>(raw);
+  return { ideaId: data.id, title: data.title, source: data.source };
+}
+
 export interface LoopSummary {
   loopId: string;
   ideaId?: string;
@@ -181,17 +211,11 @@ export interface LoopSummary {
 export async function finalizeLoop(projectId: string, loopId: string): Promise<LoopSummary> {
   const history = (await readHistory(projectId)).filter((h) => h.loopId === loopId);
 
-  let ideaId: string | undefined;
-  let ideaTitle: string | undefined;
-  try {
-    const raw = await fs.readFile(paths.loopIdeaPath(projectId, loopId), 'utf8');
-    const match = /^id:\s*(.+)$/m.exec(raw);
-    const titleMatch = /^title:\s*(.+)$/m.exec(raw);
-    ideaId = match?.[1]?.trim().replace(/^['"]|['"]$/g, '');
-    ideaTitle = titleMatch?.[1]?.trim().replace(/^['"]|['"]$/g, '');
-  } catch {
-    // A loop with no idea snapshot is odd but not worth failing finalization over.
-  }
+  // A loop with no idea snapshot is odd but not worth failing finalization over
+  // (readLoopIdeaSnapshot returns undefined rather than throwing in that case).
+  const snapshot = await readLoopIdeaSnapshot(projectId, loopId);
+  const ideaId = snapshot?.ideaId;
+  const ideaTitle = snapshot?.title;
 
   const summary: LoopSummary = {
     loopId,

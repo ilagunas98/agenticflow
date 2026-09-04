@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { describeTrigger } from '../lib/scheduleFormat';
+import { useLoopTitles } from '../lib/useLoopTitles';
 
 /**
  * The currently pending scheduled task for this project (`GET /:id/schedule`'s
@@ -31,14 +32,18 @@ export function ScheduledTaskPanel({ projectId }: { projectId: string }) {
   });
 
   const task = scheduleQuery.data?.task;
+  const titles = useLoopTitles(projectId, task ? [task.loopId] : []);
   if (!task) return null;
+  const title = titles[task.loopId];
 
   return (
     <div className="section">
       <div className="section-title">Scheduled task</div>
       <div className="card stack" style={{ borderColor: 'var(--border-accent)' }}>
         <p style={{ margin: 0, fontSize: '0.88rem' }}>
-          <strong>{task.stage}</strong> in {task.loopId} is scheduled to start {describeTrigger(task.trigger)}.
+          <strong>{task.stage}</strong> in {task.loopId}
+          {title ? <span className="muted"> ({title})</span> : null} is scheduled to start{' '}
+          {describeTrigger(task.trigger)}.
         </p>
         <div className="row">
           <button

@@ -19,22 +19,10 @@ function statusLabel(p: ProjectSummary): { text: string; tone: 'ready' | 'busy' 
   return { text: `Mid-loop · ${p.currentStage.replace(/_/g, ' ').toLowerCase()}`, tone: 'busy' };
 }
 
-const TONE_STYLE: Record<'ready' | 'busy' | 'attention', React.CSSProperties> = {
-  ready: {
-    color: 'var(--status-success)',
-    background: 'var(--status-success-soft)',
-    borderColor: 'rgba(52,211,153,0.25)',
-  },
-  busy: {
-    color: 'var(--status-running)',
-    background: 'var(--status-running-soft)',
-    borderColor: 'var(--border-accent)',
-  },
-  attention: {
-    color: 'var(--status-review)',
-    background: 'var(--status-review-soft)',
-    borderColor: 'rgba(245,165,36,0.3)',
-  },
+const TONE_CLASS: Record<'ready' | 'busy' | 'attention', string> = {
+  ready: 'badge-success',
+  busy: 'badge-violet',
+  attention: 'badge-warn',
 };
 
 /** Preselect the only sensible choice rather than making them click it. */
@@ -76,9 +64,7 @@ function ProjectOption({
             {project.description}
           </div>
         </div>
-        <span className="badge" style={TONE_STYLE[status.tone]}>
-          {status.text}
-        </span>
+        <span className={`badge ${TONE_CLASS[status.tone]}`}>{status.text}</span>
       </div>
     </button>
   );

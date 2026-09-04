@@ -49,7 +49,11 @@ export function StageTimeline({
                 title={`${LABELS[stage]}${isCurrent ? ` (${currentStatus})` : ''}${estimateSuffix}`}
                 animate={
                   isCurrent && isRunning
-                    ? { boxShadow: ['0 0 0 0 rgba(139,92,246,0.45)', '0 0 0 8px rgba(139,92,246,0)'] }
+                    ? // Literal rgb, not var(--accent-violet): framer-motion's box-shadow
+                      // keyframe interpolation parses colour stops itself and doesn't resolve
+                      // CSS custom properties, so this has to stay a literal — it is
+                      // --accent-violet's rgb value (139, 92, 246).
+                      { boxShadow: ['0 0 0 0 rgba(139,92,246,0.45)', '0 0 0 8px rgba(139,92,246,0)'] }
                     : {}
                 }
                 transition={isCurrent && isRunning ? { duration: 1.6, repeat: Infinity, ease: 'easeOut' } : {}}

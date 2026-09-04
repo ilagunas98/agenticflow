@@ -262,13 +262,11 @@ function ConfiguredRemote({ projectId, info }: { projectId: string; info: Extrac
             {remote.url}
           </div>
           <div className="row" style={{ gap: 8, marginTop: 6 }}>
-            <span className="badge" style={{ color: 'var(--accent-cyan)', background: 'rgba(34,211,238,0.1)', borderColor: 'rgba(34,211,238,0.25)' }}>
+            <span className="badge badge-cyan">
               {remote.remoteName} / {status.branch}
             </span>
             {status.dirty && (
-              <span className="badge" style={{ color: 'var(--status-review)', background: 'var(--status-review-soft)' }}>
-                Dirty working tree
-              </span>
+              <span className="badge badge-warn">Dirty working tree</span>
             )}
             {status.hasUpstreamRef && (status.ahead !== null || status.behind !== null) && (
               <span className="muted mono" style={{ fontSize: '0.75rem' }}>

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { describeTrigger, formatWindow } from '../lib/scheduleFormat';
+import { useLoopTitles } from '../lib/useLoopTitles';
 
 /**
  * A reactive, consent-gated suggestion (backend's
@@ -43,14 +44,17 @@ export function RetrySuggestionPanel({ projectId }: { projectId: string }) {
   });
 
   const suggestion = scheduleQuery.data?.suggestion;
+  const titles = useLoopTitles(projectId, suggestion ? [suggestion.loopId] : []);
   if (!suggestion) return null;
+  const title = titles[suggestion.loopId];
 
   return (
     <div className="section">
       <div className="section-title">Retry suggestion</div>
       <div className="card stack" style={{ borderColor: 'var(--border-accent)' }}>
         <p style={{ margin: 0, fontSize: '0.88rem' }}>
-          <strong>{suggestion.stage}</strong> in {suggestion.loopId} failed without submitting, and plan usage was
+          <strong>{suggestion.stage}</strong> in {suggestion.loopId}
+          {title ? <span className="muted"> ({title})</span> : null} failed without submitting, and plan usage was
           high at the time — the {formatWindow(suggestion.window)} window was at {suggestion.utilizationPct}%
           {suggestion.resetsAt ? `, resetting around ${new Date(suggestion.resetsAt).toLocaleString()}` : ''}.
         </p>

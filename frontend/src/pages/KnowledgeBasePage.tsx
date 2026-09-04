@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
+import { useLoopTitles } from '../lib/useLoopTitles';
 
 export function KnowledgeBasePage() {
   const { id } = useParams<{ id: string }>();
@@ -24,6 +25,12 @@ export function KnowledgeBasePage() {
   const filtered = (entriesQuery.data ?? []).filter(
     (e) => (!category || e.category === category) && (!tag || e.tags.includes(tag)),
   );
+
+  const loopIdsForTitles = useMemo(
+    () => [...new Set((entriesQuery.data ?? []).map((e) => e.loopId))],
+    [entriesQuery.data],
+  );
+  const loopTitles = useLoopTitles(projectId, loopIdsForTitles);
 
   return (
     <div className="page-narrow">
@@ -79,6 +86,7 @@ export function KnowledgeBasePage() {
             <div className="spread">
               <span className="muted mono" style={{ fontSize: '0.75rem' }}>
                 {entry.category} · {entry.loopId}
+                {loopTitles[entry.loopId] ? ` (${loopTitles[entry.loopId]})` : ''}
               </span>
               <span className="muted" style={{ fontSize: '0.75rem' }}>
                 {new Date(entry.createdAt).toLocaleDateString()}
@@ -89,11 +97,7 @@ export function KnowledgeBasePage() {
             {entry.tags.length > 0 && (
               <div className="row" style={{ marginTop: 'var(--space-3)', gap: 6 }}>
                 {entry.tags.map((t) => (
-                  <span
-                    key={t}
-                    className="badge"
-                    style={{ color: 'var(--accent-cyan)', background: 'rgba(34,211,238,0.1)', borderColor: 'rgba(34,211,238,0.25)' }}
-                  >
+                  <span key={t} className="badge badge-cyan">
                     {t}
                   </span>
                 ))}

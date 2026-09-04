@@ -27,6 +27,7 @@ import {
   formatTokens,
 } from '../lib/pipelineMetrics';
 import { useProjectEvents, type PipelineEvent } from '../api/useProjectEvents';
+import { useLoopTitles } from '../lib/useLoopTitles';
 import { StageTimeline } from '../components/StageTimeline';
 import { StatusBadge } from '../components/StatusBadge';
 import { LiveOutputStream } from '../components/LiveOutputStream';
@@ -226,7 +227,7 @@ function AutonomousModeCard({
  * implies the just-closed loop was autonomous even though `loop_completed`'s
  * own payload (`LoopSummary`) doesn't carry that flag.
  */
-function AutonomousPrBanner({ events }: { events: PipelineEvent[] }) {
+function AutonomousPrBanner({ projectId, events }: { projectId: string; events: PipelineEvent[] }) {
   const [dismissedTs, setDismissedTs] = useState<string | null>(null);
 
   const latest = useMemo(() => {
@@ -236,11 +237,14 @@ function AutonomousPrBanner({ events }: { events: PipelineEvent[] }) {
     return undefined;
   }, [events]);
 
+  const titles = useLoopTitles(projectId, latest?.loopId ? [latest.loopId] : []);
+
   if (!latest || latest.ts === dismissedTs) return null;
   const data = latest.data as
     | { ok: boolean; url?: string; number?: number; branch?: string; base?: string; error?: string }
     | undefined;
   if (!data) return null;
+  const title = latest.loopId ? titles[latest.loopId] : undefined;
 
   return (
     <div className={data.ok ? 'callout-info' : 'callout-error'} style={{ marginBottom: 'var(--space-4)' }}>
@@ -248,7 +252,8 @@ function AutonomousPrBanner({ events }: { events: PipelineEvent[] }) {
         <div>
           {data.ok ? (
             <>
-              Autonomous loop <span className="mono">{latest.loopId}</span> finished and opened{' '}
+              Autonomous loop <span className="mono">{latest.loopId}</span>
+              {title ? <span className="muted"> ({title})</span> : null} finished and opened{' '}
               {data.url ? (
                 <a href={data.url} target="_blank" rel="noreferrer">
                   pull request {data.number ? `#${data.number}` : ''}
@@ -266,7 +271,8 @@ function AutonomousPrBanner({ events }: { events: PipelineEvent[] }) {
             </>
           ) : (
             <>
-              Autonomous loop <span className="mono">{latest.loopId}</span> finished, but opening its pull request
+              Autonomous loop <span className="mono">{latest.loopId}</span>
+              {title ? <span className="muted"> ({title})</span> : null} finished, but opening its pull request
               failed: {data.error ?? 'unknown error'}. The commits are still on the{' '}
               <span className="mono">{data.branch}</span> branch — see the Git remote panel below.
             </>
@@ -318,6 +324,20 @@ export function ProjectDetailPage() {
     },
   });
 
+  // Built once here (rather than per-row) so `Loop history`, the hero's
+  // `loop <loopId>` line and `AutonomousPrBanner` all resolve titles from the
+  // same deduped set of queries. Declared above the loading/error early
+  // returns below because useLoopTitles is itself a hook and must run
+  // unconditionally on every render.
+  const history = stateQuery.data?.history ?? [];
+  // Not wrapped in useMemo: `history` is itself a fresh array reference on
+  // every refetch (this query polls every 5s), so memoizing on it would
+  // recompute just as often while adding an extra dependency the linter has
+  // to reason about — see useLoopTitles' own note on why recomputing this
+  // small array is cheap.
+  const loopIdsForTitles = [...new Set(history.map((h) => h.loopId))];
+  const loopTitles = useLoopTitles(projectId, loopIdsForTitles);
+
   if (projectQuery.isLoading || stateQuery.isLoading) {
     return (
       <div className="stack">
@@ -330,7 +350,6 @@ export function ProjectDetailPage() {
 
   const project = projectQuery.data!;
   const state = stateQuery.data?.state;
-  const history = stateQuery.data?.history ?? [];
   const resumable = stateQuery.data?.resumable;
   const spend = stateQuery.data?.spend ?? {};
   const tokenEstimates = stateQuery.data?.tokenEstimates ?? {};
@@ -386,7 +405,7 @@ export function ProjectDetailPage() {
         &larr; All projects
       </Link>
 
-      <AutonomousPrBanner events={events} />
+      <AutonomousPrBanner projectId={projectId} events={events} />
 
       <div className="page-header">
         <div style={{ minWidth: 0 }}>
@@ -402,6 +421,7 @@ export function ProjectDetailPage() {
           <div style={{ textAlign: 'right' }}>
             <div className="mono muted" style={{ marginBottom: 6 }}>
               loop {state.currentLoopId}
+              {loopTitles[state.currentLoopId] ? ` (${loopTitles[state.currentLoopId]})` : ''}
             </div>
             <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
               {autoAdvance && (
@@ -487,7 +507,9 @@ export function ProjectDetailPage() {
                 width={130}
                 height={34}
                 color="var(--accent-violet)"
-                label={`Cost per loop: ${totals.loops.map((l) => `${l.loopId} $${l.costUsd.toFixed(2)}`).join(', ')}`}
+                label={`Cost per loop: ${totals.loops
+                  .map((l) => `${l.loopId}${loopTitles[l.loopId] ? ` (${loopTitles[l.loopId]})` : ''} $${l.costUsd.toFixed(2)}`)
+                  .join(', ')}`}
               />
               <span className="stat-sub">{totals.loops.length} loops</span>
             </div>
@@ -610,7 +632,9 @@ export function ProjectDetailPage() {
                   {new Date(h.ts).toLocaleString()}
                 </span>
                 <span className="subtle">
-                  {h.loopId}: {h.fromStage ?? '—'} → <strong style={{ color: 'var(--text-primary)' }}>{h.toStage}</strong>
+                  {h.loopId}
+                  {loopTitles[h.loopId] ? ` (${loopTitles[h.loopId]})` : ''}: {h.fromStage ?? '—'} →{' '}
+                  <strong style={{ color: 'var(--text-primary)' }}>{h.toStage}</strong>
                 </span>
                 <StatusBadge status={h.status} />
                 <span className="muted">by {h.actor}</span>

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { parseSubagentFile, renderSubagentFile } from '../../claude/subagentFiles.js';
+import { readLoopIdeaSnapshot } from '../../orchestrator/loopLifecycle.js';
 import { loadState } from '../../orchestrator/orchestrator.js';
 import * as paths from '../../projects/paths.js';
 import { agentTeamManifestSchema, implementationCompletionSchema } from '../../projects/schemas.js';
@@ -50,6 +51,16 @@ const editAgentBody = z.object({
  * implementation diff/completion, and the bugfix report.
  */
 export async function loopsRoutes(app: FastifyInstance): Promise<void> {
+  app.get('/:id/loops/:loopId/idea', async (request, reply) => {
+    const { id, loopId } = request.params as { id: string; loopId: string };
+    const snapshot = await readLoopIdeaSnapshot(id, loopId);
+    if (!snapshot) {
+      reply.code(404);
+      return { error: 'No idea snapshot found for this loop.' };
+    }
+    return snapshot;
+  });
+
   app.get('/:id/loops/:loopId/plan', async (request, reply) => {
     const { id, loopId } = request.params as { id: string; loopId: string };
     const raw = await readIfExists(paths.planMdPath(id, loopId));
