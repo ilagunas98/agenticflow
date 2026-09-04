@@ -207,7 +207,12 @@ const AGENT_DESIGN_STATIC =
   'Write/Edit; only agents that need to change code should get Write/Edit/Bash). When your team design is ' +
   'complete, call the `submit_agent_team` tool exactly once — that is the only way to end this stage. Do not ' +
   'write or edit any files yourself.\n\n' +
-  REPO_MAP_INSTRUCTION;
+  REPO_MAP_INSTRUCTION +
+  '\n\nAlso use `submit_agent_team`\'s `openQuestions` field to surface anything about the proposed team a ' +
+  'human should weigh in on before approving it — an ambiguous scope split between agents, a risky tool ' +
+  'grant, or an alternative team shape worth considering. For each open question, fill `options` with a ' +
+  'short list of concrete choices when the answer space is reasonably enumerable, and leave it empty when ' +
+  'the question is genuinely open-ended.';
 
 /**
  * Assembles the Agent Design stage's context: the approved plan, the repo map,
@@ -289,7 +294,12 @@ export async function assembleImplementationContext(
       'only way to end this stage.\n\n' +
       SINGLE_TURN_INSTRUCTION +
       '\n\n' +
-      REPO_MAP_INSTRUCTION,
+      REPO_MAP_INSTRUCTION +
+      '\n\nAlso use `mark_implementation_complete`\'s `openQuestions` field to surface anything a human should ' +
+      'weigh in on before approving this implementation — a gap in test coverage, an edge case you are unsure ' +
+      'about, or a known limitation worth a deliberate call. For each open question, fill `options` with a ' +
+      'short list of concrete choices when the answer space is reasonably enumerable, and leave it empty when ' +
+      'the question is genuinely open-ended.',
     projectSection(project),
     repoMapSection(repoMap),
     knowledgeSection(knowledgeIndex),

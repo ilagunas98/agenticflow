@@ -243,22 +243,23 @@ export const stageTokenEstimateSchema = z.object({
 export type StageTokenEstimate = z.infer<typeof stageTokenEstimateSchema>;
 
 /**
- * One open question Planning wants a human reviewer to weigh in on.
- * `options` is zero or more concrete answer choices the reviewer can pick
- * from with one click — empty when the question is genuinely open-ended and
- * the reviewer should type a free-text answer instead.
+ * One open question a stage wants a human reviewer to weigh in on. `options`
+ * is zero or more concrete answer choices the reviewer can pick from with one
+ * click — empty when the question is genuinely open-ended and the reviewer
+ * should type a free-text answer instead. Shared across every gate that
+ * surfaces structured open questions (Planning, Agent Design, Implementation).
  */
-export const planOpenQuestionSchema = z.object({
+export const openQuestionSchema = z.object({
   question: z.string().min(1),
   options: z.array(z.string().min(1)).default([]),
 });
-export type PlanOpenQuestion = z.infer<typeof planOpenQuestionSchema>;
+export type OpenQuestion = z.infer<typeof openQuestionSchema>;
 
 export const planSubmissionSchema = z.object({
   markdown: z.string().min(1),
   summary: z.string().min(1),
   risks: z.array(z.string()).default([]),
-  openQuestions: z.array(planOpenQuestionSchema).default([]),
+  openQuestions: z.array(openQuestionSchema).default([]),
   // `.default([])` is load-bearing: existing plan.md frontmatter and every
   // existing caller that parses a plan submission without this field must
   // keep working unchanged.
@@ -350,6 +351,13 @@ export type AgentTeamMemberSubmission = z.infer<typeof agentTeamMemberSubmission
 export const agentTeamSubmissionSchema = z.object({
   orchestrationNotes: z.string().default(''),
   agents: z.array(agentTeamMemberSubmissionSchema).min(1),
+  /**
+   * Questions a human reviewer should weigh in on before this team is
+   * approved — ambiguous scope splits, risky tool grants, an alternative
+   * team shape worth considering. Same shape/handling as Planning's
+   * `openQuestions` (see `mergeQuestionAnswersIntoAgentTeam` in orchestrator.ts).
+   */
+  openQuestions: z.array(openQuestionSchema).default([]),
 });
 export type AgentTeamSubmission = z.infer<typeof agentTeamSubmissionSchema>;
 
@@ -359,6 +367,7 @@ export const agentTeamManifestSchema = z.object({
   agents: z.array(
     agentTeamMemberSubmissionSchema.omit({ systemPrompt: true }),
   ),
+  openQuestions: z.array(openQuestionSchema).default([]),
 });
 export type AgentTeamManifest = z.infer<typeof agentTeamManifestSchema>;
 
@@ -366,6 +375,12 @@ export const implementationCompletionSchema = z.object({
   summary: z.string().min(1),
   knownIssues: z.array(z.string()).default([]),
   filesTouched: z.array(z.string()).default([]),
+  /**
+   * Test-coverage/edge-case/known-gap questions a human reviewer should weigh
+   * in on before this implementation is approved. Same shape/handling as
+   * Planning's and Agent Design's `openQuestions`.
+   */
+  openQuestions: z.array(openQuestionSchema).default([]),
 });
 export type ImplementationCompletion = z.infer<typeof implementationCompletionSchema>;
 

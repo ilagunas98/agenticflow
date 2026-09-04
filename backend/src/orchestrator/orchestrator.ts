@@ -11,6 +11,7 @@ import { hardResetTo } from '../git/gitClient.js';
 import * as paths from '../projects/paths.js';
 import { projectExists } from '../projects/projectStore.js';
 import {
+  agentTeamManifestSchema,
   type PipelineState,
   type QuestionAnswer,
   type ReviewDecision,
@@ -750,11 +751,15 @@ export interface ApplyReviewInput {
   /** Defer the next stage's start instead of auto-advancing into it immediately. */
   schedule?: ScheduleTrigger;
   /**
-   * PLAN_REVIEW's reviewer answers to Planning's structured `openQuestions`.
-   * Always persisted onto the decision; on a non-rejected PLAN_REVIEW
-   * decision they're also merged into `plan.md` itself (see
-   * `mergeQuestionAnswersIntoPlan`). On a rejected decision they're folded
-   * into the rejection notes instead, so a resumed Planning retry sees them.
+   * A reviewer's answers to the gate's structured `openQuestions` (Planning's,
+   * Agent Design's, or Implementation's). Always persisted onto the decision
+   * (see `decision.questionAnswers` below). What else happens with them
+   * depends on the gate and the decision — see `foldQuestionAnswersIntoNotes`,
+   * `mergeQuestionAnswersIntoPlan`, and `mergeQuestionAnswersIntoAgentTeam`:
+   * PLAN_REVIEW and AGENT_DESIGN_REVIEW each merge into their own artifact on
+   * approve/edit; IMPLEMENTATION_REVIEW (which has none) folds into `notes`
+   * instead; every rejected decision, on any gate, folds into `notes` too, so
+   * a resumable retry sees them.
    */
   questionAnswers?: QuestionAnswer[];
 }
@@ -780,6 +785,26 @@ export function renderQuestionAnswersForNotes(answers: QuestionAnswer[]): string
   return renderQuestionAnswersSection(answers);
 }
 
+/**
+ * Whether a review decision's `questionAnswers` should be folded into
+ * `notes`/the history entry's `note`, rather than (or in addition to) a
+ * gate-specific merge target.
+ *
+ * True for any rejected decision, on every gate — a rejection has no other
+ * merge target, and a resumed retry needs the Q&A inline in its feedback.
+ *
+ * Also true for an approved/edited IMPLEMENTATION_REVIEW decision, since
+ * that gate has no dedicated artifact to merge structured answers into
+ * (unlike PLAN_REVIEW's `plan.md` or AGENT_DESIGN_REVIEW's manifest
+ * `orchestrationNotes`) — folding into notes is the only place for them to
+ * land. PLAN_REVIEW and AGENT_DESIGN_REVIEW stay false on approve/edit
+ * specifically to avoid double-recording the same answers in both places.
+ */
+export function foldQuestionAnswersIntoNotes(gateStage: Stage, status: ReviewDecision['status']): boolean {
+  if (status === 'rejected') return true;
+  return gateStage === 'IMPLEMENTATION_REVIEW';
+}
+
 const REVIEW_JSON_PATH: Partial<Record<Stage, (projectId: string, loopId: string) => string>> = {
   PLAN_REVIEW: paths.planReviewPath,
   AGENT_DESIGN_REVIEW: paths.agentTeamReviewPath,
@@ -801,11 +826,12 @@ export async function applyReview(projectId: string, input: ApplyReviewInput): P
   const gateStage = state.currentStage;
 
   // Computed once and reused everywhere `input.notes` used to be read directly
-  // (the persisted decision and the history append) — on a rejection with
-  // reviewer Q&A, the rendered answers ride along with the human's own notes
-  // so a resumed retry sees both.
+  // (the persisted decision and the history append) — on a decision that folds
+  // Q&A into notes (see `foldQuestionAnswersIntoNotes`), the rendered answers
+  // ride along with the human's own notes so a resumed retry (or, for
+  // IMPLEMENTATION_REVIEW, the history record) sees both.
   const notes =
-    input.status === 'rejected' && input.questionAnswers?.length
+    foldQuestionAnswersIntoNotes(gateStage, input.status) && input.questionAnswers?.length
       ? [input.notes, renderQuestionAnswersForNotes(input.questionAnswers)].filter(Boolean).join('\n\n')
       : input.notes;
 
@@ -835,6 +861,10 @@ export async function applyReview(projectId: string, input: ApplyReviewInput): P
 
   if (gateStage === 'PLAN_REVIEW' && input.status !== 'rejected' && input.questionAnswers?.length) {
     await mergeQuestionAnswersIntoPlan(projectId, state.currentLoopId, input.questionAnswers);
+  }
+
+  if (gateStage === 'AGENT_DESIGN_REVIEW' && input.status !== 'rejected' && input.questionAnswers?.length) {
+    await mergeQuestionAnswersIntoAgentTeam(projectId, state.currentLoopId, input.questionAnswers);
   }
 
   if (input.status === 'rejected') {
@@ -961,6 +991,33 @@ async function mergeQuestionAnswersIntoPlan(
   const { data, content } = readFrontmatterDoc<Record<string, unknown>>(await fs.readFile(planPath, 'utf8'));
   const mergedContent = `${renderQuestionAnswersSection(answers)}\n\n${content}`;
   await fs.writeFile(planPath, writeFrontmatterDoc(data, mergedContent), 'utf8');
+}
+
+/**
+ * Merges an AGENT_DESIGN_REVIEW reviewer's answers to Agent Design's open
+ * questions into the staged manifest, prepending a "Reviewer Answers to Open
+ * Questions" section onto `orchestrationNotes` (creating it if empty) —
+ * modeled directly on `mergeQuestionAnswersIntoPlan`. `orchestrationNotes` is
+ * exactly what's handed to Implementation as delegation guidance
+ * (contextAssembly.ts's `assembleImplementationContext`), so this is how the
+ * reviewer's answers actually reach the next stage.
+ */
+async function mergeQuestionAnswersIntoAgentTeam(
+  projectId: string,
+  loopId: string,
+  answers: QuestionAnswer[],
+): Promise<void> {
+  const manifestPath = paths.agentTeamManifestPath(projectId, loopId);
+  if (!(await pathExists(manifestPath))) {
+    logger.warn({ projectId, loopId }, 'no agent-team manifest found; skipping reviewer Q&A merge');
+    return;
+  }
+  const manifest = agentTeamManifestSchema.parse(JSON.parse(await fs.readFile(manifestPath, 'utf8')));
+  const section = renderQuestionAnswersSection(answers);
+  manifest.orchestrationNotes = manifest.orchestrationNotes
+    ? `${section}\n\n${manifest.orchestrationNotes}`
+    : section;
+  await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
 }
 
 /**

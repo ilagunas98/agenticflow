@@ -365,9 +365,17 @@ function PlanReview({ projectId, loopId }: { projectId: string; loopId: string }
 
 function AgentDesignReview({ projectId, loopId }: { projectId: string; loopId: string }) {
   const teamQuery = useQuery({ queryKey: ['agent-team', projectId, loopId], queryFn: () => api.getAgentTeam(projectId, loopId) });
+  const [questionState, setQuestionState] = useState<Record<number, QuestionAnswerState>>({});
 
   if (teamQuery.isLoading) return <p className="muted">Loading agent team…</p>;
   if (teamQuery.isError || !teamQuery.data) return <p className="callout-error">Could not load the staged agent team.</p>;
+
+  const openQuestions = teamQuery.data.openQuestions ?? [];
+
+  const setOption = (index: number, option: string) =>
+    setQuestionState((prev) => ({ ...prev, [index]: { option, custom: prev[index]?.custom ?? '' } }));
+  const setCustom = (index: number, custom: string) =>
+    setQuestionState((prev) => ({ ...prev, [index]: { option: prev[index]?.option ?? '', custom } }));
 
   return (
     <div>
@@ -376,10 +384,54 @@ function AgentDesignReview({ projectId, loopId }: { projectId: string; loopId: s
         Each card below becomes a real Claude Code subagent definition at <code>code/.claude/agents/&lt;name&gt;.md</code> on
         approval. Edit a card directly and save — approval promotes whatever is currently staged.
       </p>
+      {openQuestions.length > 0 && (
+        <div className="section">
+          <div className="section-title">Open questions</div>
+          {openQuestions.map((q, i) => {
+            const state = questionState[i];
+            return (
+              <div key={i} className="card card-tight" style={{ marginBottom: 'var(--space-3)' }}>
+                <p style={{ margin: 0 }}>{q.question}</p>
+                {q.options.length > 0 && (
+                  <div className="row" style={{ gap: 6, marginTop: 'var(--space-2)' }}>
+                    {q.options.map((option) => {
+                      const checked = state?.option === option;
+                      return (
+                        <label key={option} className={`checkbox-pill${checked ? ' checked' : ''}`}>
+                          <input
+                            type="radio"
+                            name={`question-${i}`}
+                            checked={checked}
+                            onChange={() => setOption(i, option)}
+                          />{' '}
+                          {option}
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+                <label className="field" style={{ marginTop: 'var(--space-2)' }}>
+                  <span className="field-label">Additional detail (optional)</span>
+                  <textarea
+                    value={state?.custom ?? ''}
+                    onChange={(e) => setCustom(i, e.target.value)}
+                    rows={2}
+                  />
+                </label>
+              </div>
+            );
+          })}
+        </div>
+      )}
       <div className="section">
         <AgentTeamEditor team={teamQuery.data} projectId={projectId} loopId={loopId} editable />
       </div>
-      <ReviewActions projectId={projectId} gate="AGENT_DESIGN_REVIEW" canEditContent={false} />
+      <ReviewActions
+        projectId={projectId}
+        gate="AGENT_DESIGN_REVIEW"
+        canEditContent={false}
+        questionAnswers={deriveQuestionAnswers(openQuestions, questionState)}
+      />
     </div>
   );
 }
@@ -390,6 +442,14 @@ function ImplementationReview({ projectId, loopId }: { projectId: string; loopId
     queryKey: ['completion', projectId, loopId],
     queryFn: () => api.getImplementationCompletion(projectId, loopId),
   });
+  const [questionState, setQuestionState] = useState<Record<number, QuestionAnswerState>>({});
+
+  const openQuestions = completionQuery.data?.openQuestions ?? [];
+
+  const setOption = (index: number, option: string) =>
+    setQuestionState((prev) => ({ ...prev, [index]: { option, custom: prev[index]?.custom ?? '' } }));
+  const setCustom = (index: number, custom: string) =>
+    setQuestionState((prev) => ({ ...prev, [index]: { option: prev[index]?.option ?? '', custom } }));
 
   return (
     <div>
@@ -409,13 +469,57 @@ function ImplementationReview({ projectId, loopId }: { projectId: string; loopId
           )}
         </div>
       )}
+      {openQuestions.length > 0 && (
+        <div className="section">
+          <div className="section-title">Open questions</div>
+          {openQuestions.map((q, i) => {
+            const state = questionState[i];
+            return (
+              <div key={i} className="card card-tight" style={{ marginBottom: 'var(--space-3)' }}>
+                <p style={{ margin: 0 }}>{q.question}</p>
+                {q.options.length > 0 && (
+                  <div className="row" style={{ gap: 6, marginTop: 'var(--space-2)' }}>
+                    {q.options.map((option) => {
+                      const checked = state?.option === option;
+                      return (
+                        <label key={option} className={`checkbox-pill${checked ? ' checked' : ''}`}>
+                          <input
+                            type="radio"
+                            name={`question-${i}`}
+                            checked={checked}
+                            onChange={() => setOption(i, option)}
+                          />{' '}
+                          {option}
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+                <label className="field" style={{ marginTop: 'var(--space-2)' }}>
+                  <span className="field-label">Additional detail (optional)</span>
+                  <textarea
+                    value={state?.custom ?? ''}
+                    onChange={(e) => setCustom(i, e.target.value)}
+                    rows={2}
+                  />
+                </label>
+              </div>
+            );
+          })}
+        </div>
+      )}
       {diffQuery.isLoading && <p className="muted">Loading diff…</p>}
       {diffQuery.data !== undefined && (
         <div className="section">
           <DiffViewer diff={diffQuery.data} />
         </div>
       )}
-      <ReviewActions projectId={projectId} gate="IMPLEMENTATION_REVIEW" canEditContent={false} />
+      <ReviewActions
+        projectId={projectId}
+        gate="IMPLEMENTATION_REVIEW"
+        canEditContent={false}
+        questionAnswers={deriveQuestionAnswers(openQuestions, questionState)}
+      />
     </div>
   );
 }

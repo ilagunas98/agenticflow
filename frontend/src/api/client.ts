@@ -561,12 +561,16 @@ export interface AgentTeamMember {
 export interface AgentTeamArtifact {
   orchestrationNotes: string;
   agents: AgentTeamMember[];
+  /** Questions a human reviewer should weigh in on before this team is approved. Same shape as PlanArtifact's. */
+  openQuestions: Array<{ question: string; options: string[] }>;
 }
 
 export interface ImplementationCompletion {
   summary: string;
   knownIssues: string[];
   filesTouched: string[];
+  /** Questions a human reviewer should weigh in on before this implementation is approved. Same shape as PlanArtifact's. */
+  openQuestions: Array<{ question: string; options: string[] }>;
 }
 
 export interface BugfixReportArtifact {
@@ -615,7 +619,12 @@ export interface ReviewInput {
   schedule?: ScheduleTrigger;
   /** Resubmit past a 409 `high_usage_warning` from this same call. */
   acknowledgeRisks?: boolean;
-  /** PLAN_REVIEW only: reviewer answers to the plan's open questions, keyed by question text. */
+  /**
+   * Reviewer answers to the gate's structured open questions, keyed by
+   * question text. Applies to all three review gates (PLAN_REVIEW,
+   * AGENT_DESIGN_REVIEW, IMPLEMENTATION_REVIEW) — each gate's artifact
+   * carries its own `openQuestions` in the same shape.
+   */
   questionAnswers?: Array<{ question: string; answer: string }>;
 }
 

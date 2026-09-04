@@ -185,6 +185,23 @@ export function buildAgentTeamSubmissionServer(ctx: SubmissionContext): Submissi
         )
         .min(1)
         .describe('The proposed subagent team, at least one agent.'),
+      openQuestions: z
+        .array(
+          z.object({
+            question: z.string().min(1).describe('The question needing a human answer.'),
+            options: z
+              .array(z.string().min(1))
+              .default([])
+              .describe(
+                'Zero or more concrete answer choices the reviewer can pick from with one click. Leave empty for a genuinely open-ended question — the reviewer can always type a free-text answer instead.',
+              ),
+          }),
+        )
+        .default([])
+        .describe(
+          'Questions a human reviewer should weigh in on before this team is approved — e.g. an ambiguous ' +
+            'scope split between agents, a risky tool grant, or an alternative team shape worth considering.',
+        ),
     },
     async (args) => {
       const submission = agentTeamSubmissionSchema.parse(args);
@@ -199,6 +216,7 @@ export function buildAgentTeamSubmissionServer(ctx: SubmissionContext): Submissi
       const manifest = agentTeamManifestSchema.parse({
         orchestrationNotes: submission.orchestrationNotes,
         agents: submission.agents.map(({ systemPrompt: _systemPrompt, ...rest }) => rest),
+        openQuestions: submission.openQuestions,
       });
       await fs.writeFile(paths.agentTeamManifestPath(ctx.projectId, ctx.loopId), JSON.stringify(manifest, null, 2), 'utf8');
 
@@ -233,6 +251,23 @@ export function buildImplementationCompletionServer(ctx: SubmissionContext): Sub
       summary: z.string().min(1).describe('What was implemented, in a few sentences.'),
       knownIssues: z.array(z.string()).default([]).describe('Anything left unfinished, risky, or worth flagging.'),
       filesTouched: z.array(z.string()).default([]).describe('Paths of files created or modified, relative to the repo root.'),
+      openQuestions: z
+        .array(
+          z.object({
+            question: z.string().min(1).describe('The question needing a human answer.'),
+            options: z
+              .array(z.string().min(1))
+              .default([])
+              .describe(
+                'Zero or more concrete answer choices the reviewer can pick from with one click. Leave empty for a genuinely open-ended question — the reviewer can always type a free-text answer instead.',
+              ),
+          }),
+        )
+        .default([])
+        .describe(
+          'Questions a human reviewer should weigh in on before this implementation is approved — e.g. gaps in ' +
+            'test coverage, an edge case you are unsure about, or a known limitation worth a deliberate call.',
+        ),
     },
     async (args) => {
       const submission = implementationCompletionSchema.parse(args);

@@ -90,7 +90,7 @@ export async function loopsRoutes(app: FastifyInstance): Promise<void> {
       }),
     );
 
-    return { orchestrationNotes: manifest.orchestrationNotes, agents };
+    return { orchestrationNotes: manifest.orchestrationNotes, agents, openQuestions: manifest.openQuestions };
   });
 
   app.put('/:id/loops/:loopId/agent-team/:name', async (request, reply) => {
