@@ -136,6 +136,16 @@ export function implementationChangesStatPath(projectId: string, loopId: string)
   return path.join(implementationDir(projectId, loopId), 'changes.stat');
 }
 
+/**
+ * Which subagents the Implementation stage actually delegated to via the
+ * `Agent` tool, extracted from its SDK messages (`claude/agentInvocations.ts`)
+ * and written unconditionally, even when empty — so Bug Fix (or a reviewer)
+ * can verify delegation happened rather than trusting the model's own prose.
+ */
+export function implementationAgentInvocationsPath(projectId: string, loopId: string): string {
+  return path.join(implementationDir(projectId, loopId), 'agent-invocations.json');
+}
+
 export function implementationCompletionPath(projectId: string, loopId: string): string {
   return path.join(implementationDir(projectId, loopId), 'completion.json');
 }

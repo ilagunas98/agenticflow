@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { extractAgentInvocations } from '../../claude/agentInvocations.js';
 import { claudeClient, StageSubmissionMissingError, type ClaudeClient } from '../../claude/client.js';
 import { assembleImplementationContext } from '../../claude/contextAssembly.js';
 import { recordSession } from '../../claude/sessionIndex.js';
@@ -108,6 +109,15 @@ export class ImplementationStageHandler implements StageHandler {
     const diffStat = await diffStatSince(cwd, preStageSha, ['.claude/agents']);
     await fs.writeFile(paths.implementationChangesStatPath(ctx.projectId, ctx.loopId), diffStat, 'utf8');
 
+    // Written unconditionally, even when empty — Bug Fix (or a reviewer) needs
+    // to be able to tell "no delegation happened" from "we didn't check".
+    const agentInvocations = extractAgentInvocations(result.messages);
+    await fs.writeFile(
+      paths.implementationAgentInvocationsPath(ctx.projectId, ctx.loopId),
+      JSON.stringify(agentInvocations, null, 2),
+      'utf8',
+    );
+
     if (!submissionsServer.wasSubmitted()) {
       throw new StageSubmissionMissingError(
         MARK_IMPLEMENTATION_COMPLETE_TOOL,
@@ -120,7 +130,13 @@ export class ImplementationStageHandler implements StageHandler {
 
     publishCost(ctx, result);
     logger.info(
-      { projectId: ctx.projectId, loopId: ctx.loopId, costUsd: result.costUsd, diffBytes: diff.length },
+      {
+        projectId: ctx.projectId,
+        loopId: ctx.loopId,
+        costUsd: result.costUsd,
+        diffBytes: diff.length,
+        agentInvocationCount: agentInvocations.length,
+      },
       'implementation stage finished',
     );
 
