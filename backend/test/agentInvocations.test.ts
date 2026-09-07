@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { extractAgentInvocations, type AgentInvocation } from '../src/claude/agentInvocations.js';
+import {
+  extractAgentInvocations,
+  summarizeAgentInvocations,
+  type AgentInvocation,
+} from '../src/claude/agentInvocations.js';
+import { implementationCompletionSchema } from '../src/projects/schemas.js';
 
 // Covers claude/agentInvocations.ts — a pure, synchronous scan over already-
 // collected SDKMessage[] for Agent tool_use blocks. No I/O, no Claude calls.
@@ -129,5 +134,75 @@ describe('extractAgentInvocations', () => {
       { type: 'assistant', session_id: 's1' } as any,
     ];
     expect(() => extractAgentInvocations(messages)).not.toThrow();
+  });
+});
+
+// --- summarizeAgentInvocations ---
+// Pure reduction over already-extracted invocations: total count (repeats
+// included) plus the de-duplicated subagent names in first-seen order.
+
+describe('summarizeAgentInvocations', () => {
+  it('returns { count: 0, subagents: [] } for an empty array', () => {
+    expect(summarizeAgentInvocations([])).toEqual({ count: 0, subagents: [] });
+  });
+
+  it('counts repeats but de-duplicates the subagents list, in first-seen order', () => {
+    const invocations: AgentInvocation[] = [
+      { subagentType: 'test-writer', description: 'first' },
+      { subagentType: 'test-writer', description: 'second' },
+      { subagentType: 'code-reviewer', description: 'third' },
+    ];
+    expect(summarizeAgentInvocations(invocations)).toEqual({
+      count: 3,
+      subagents: ['test-writer', 'code-reviewer'],
+    });
+  });
+
+  it('preserves first-invoked-first order across several distinct subagents', () => {
+    const invocations: AgentInvocation[] = [
+      { subagentType: 'code-reviewer' },
+      { subagentType: 'test-writer' },
+      { subagentType: 'docs-scribe' },
+      { subagentType: 'code-reviewer' },
+      { subagentType: 'test-writer' },
+    ];
+    const summary = summarizeAgentInvocations(invocations);
+    expect(summary.count).toBe(5);
+    // Order matters here: this must be first-seen order, not insertion-count
+    // or alphabetical order.
+    expect(summary.subagents).toEqual(['code-reviewer', 'test-writer', 'docs-scribe']);
+  });
+});
+
+// --- implementationCompletionSchema: agentInvocationsSummary round-trip ---
+// Guards two things at once: pre-loop-0021 completion.json files (written
+// before this field existed) must still parse, and a completion.json that
+// does carry the field must not have it silently stripped by zod's default
+// unknown-key handling if the schema definition ever regresses.
+
+describe('implementationCompletionSchema (agentInvocationsSummary back-compat)', () => {
+  it('parses a completion.json without agentInvocationsSummary (pre-loop-0021 artifacts)', () => {
+    const legacy = {
+      summary: 'Implemented the fixture.',
+      knownIssues: [],
+      filesTouched: [],
+    };
+    const parsed = implementationCompletionSchema.parse(legacy);
+    expect(parsed.agentInvocationsSummary).toBeUndefined();
+    expect(parsed.summary).toBe('Implemented the fixture.');
+  });
+
+  it('round-trips a completion.json that does carry agentInvocationsSummary unchanged', () => {
+    const withSummary = {
+      summary: 'Implemented the fixture.',
+      knownIssues: [],
+      filesTouched: [],
+      agentInvocationsSummary: { count: 2, subagents: ['test-writer', 'code-reviewer'] },
+    };
+    const parsed = implementationCompletionSchema.parse(withSummary);
+    expect(parsed.agentInvocationsSummary).toEqual({
+      count: 2,
+      subagents: ['test-writer', 'code-reviewer'],
+    });
   });
 });

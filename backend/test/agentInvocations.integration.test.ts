@@ -153,6 +153,19 @@ describe('Implementation stage writes implementation/agent-invocations.json', ()
       { subagentType: 'test-writer', description: 'Write tests for the fixture.' },
       { subagentType: 'code-reviewer', description: 'Review the fixture change.' },
     ]);
+
+    // completion.json is written by the model's own tool call and then
+    // enriched in-place with the computed summary — read it back and parse
+    // it with the real schema, the same way Bug Fix's context assembly does.
+    const completionRaw = await fs.readFile(
+      paths.implementationCompletionPath(DELEGATING_PROJECT_ID, LOOP_ID),
+      'utf8',
+    );
+    const parsedCompletion = implementationCompletionSchema.parse(JSON.parse(completionRaw));
+    expect(parsedCompletion.agentInvocationsSummary).toEqual({
+      count: 2,
+      subagents: ['test-writer', 'code-reviewer'],
+    });
   });
 
   it('writes an empty array (not a missing file) when the run never delegates', async () => {
@@ -171,5 +184,12 @@ describe('Implementation stage writes implementation/agent-invocations.json', ()
       'utf8',
     );
     expect(JSON.parse(raw)).toEqual([]);
+
+    const completionRaw = await fs.readFile(
+      paths.implementationCompletionPath(NON_DELEGATING_PROJECT_ID, LOOP_ID),
+      'utf8',
+    );
+    const parsedCompletion = implementationCompletionSchema.parse(JSON.parse(completionRaw));
+    expect(parsedCompletion.agentInvocationsSummary).toEqual({ count: 0, subagents: [] });
   });
 });

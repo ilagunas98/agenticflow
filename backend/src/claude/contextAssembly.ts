@@ -375,6 +375,12 @@ export async function assembleBugfixContext(
       if (completion.filesTouched.length) {
         parts.push(`**Files it reports touching:**\n${completion.filesTouched.map((f) => `- \`${f}\``).join('\n')}`);
       }
+      if (completion.agentInvocationsSummary && completion.agentInvocationsSummary.count > 0) {
+        parts.push(
+          `**Agent delegations:** ${completion.agentInvocationsSummary.count} invocation(s) — ` +
+            completion.agentInvocationsSummary.subagents.join(', '),
+        );
+      }
       completionSection = `## What the Implementation stage reported\n\n${parts.join('\n\n')}`;
     } catch {
       completionSection = undefined;

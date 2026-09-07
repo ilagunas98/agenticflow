@@ -48,3 +48,22 @@ export function extractAgentInvocations(messages: SDKMessage[]): AgentInvocation
 
   return invocations;
 }
+
+export interface AgentInvocationsSummary {
+  count: number;
+  subagents: string[];
+}
+
+/**
+ * Reduces a run's recorded invocations to a small summary: total count
+ * (repeats included) and the de-duplicated set of subagent names, in
+ * first-invocation order. Pure and synchronous — no I/O — so it's cheap to
+ * call as a side-artifact enrichment after a stage has already completed.
+ */
+export function summarizeAgentInvocations(invocations: AgentInvocation[]): AgentInvocationsSummary {
+  const subagents: string[] = [];
+  for (const inv of invocations) {
+    if (!subagents.includes(inv.subagentType)) subagents.push(inv.subagentType);
+  }
+  return { count: invocations.length, subagents };
+}

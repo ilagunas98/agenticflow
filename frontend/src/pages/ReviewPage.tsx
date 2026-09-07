@@ -471,6 +471,12 @@ function ImplementationReview({ projectId, loopId }: { projectId: string; loopId
               </ul>
             </div>
           )}
+          {completionQuery.data.agentInvocationsSummary && completionQuery.data.agentInvocationsSummary.count > 0 && (
+            <p className="muted" style={{ marginTop: 'var(--space-2)' }}>
+              Delegated {completionQuery.data.agentInvocationsSummary.count} time(s) to:{' '}
+              {completionQuery.data.agentInvocationsSummary.subagents.join(', ')}
+            </p>
+          )}
         </div>
       )}
       {agentTeamUtilizationQuery.data && agentTeamUtilizationQuery.data.proposedAgents.length > 0 && (

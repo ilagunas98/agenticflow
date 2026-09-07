@@ -371,6 +371,18 @@ export const agentTeamManifestSchema = z.object({
 });
 export type AgentTeamManifest = z.infer<typeof agentTeamManifestSchema>;
 
+/**
+ * Computed post-hoc by the Implementation stage handler (`summarizeAgentInvocations`)
+ * and spliced into completion.json after the model's own tool call — never
+ * something the model reports itself, hence `.optional()` on the field that
+ * embeds this below.
+ */
+export const agentInvocationsSummarySchema = z.object({
+  count: z.number().int().nonnegative(),
+  subagents: z.array(z.string()),
+});
+export type AgentInvocationsSummary = z.infer<typeof agentInvocationsSummarySchema>;
+
 export const implementationCompletionSchema = z.object({
   summary: z.string().min(1),
   knownIssues: z.array(z.string()).default([]),
@@ -381,6 +393,14 @@ export const implementationCompletionSchema = z.object({
    * Planning's and Agent Design's `openQuestions`.
    */
   openQuestions: z.array(openQuestionSchema).default([]),
+  /**
+   * Populated by the stage handler after the model's `mark_implementation_complete`
+   * call, not by the model itself — this schema also validates that tool call's
+   * raw arguments, so this field MUST stay `.optional()` (never required/defaulted)
+   * or every real stage invocation would fail validation before the enrichment
+   * step ever runs. Also keeps pre-loop-0021 completion.json files parseable.
+   */
+  agentInvocationsSummary: agentInvocationsSummarySchema.optional(),
 });
 export type ImplementationCompletion = z.infer<typeof implementationCompletionSchema>;
 
