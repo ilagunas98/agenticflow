@@ -226,6 +226,23 @@ export function suggestionsRawJsonlPath(projectId: string): string {
   return path.join(watcherDir(projectId), 'suggestions-raw.jsonl');
 }
 
+/**
+ * Raw captured output of the on-demand Bug Hunt generator
+ * (`watcher/bugHuntGenerator.ts`) — a sibling of `suggestions-raw.jsonl`,
+ * same directory, same append-only shape.
+ */
+export function bugHuntRawJsonlPath(projectId: string): string {
+  return path.join(watcherDir(projectId), 'bug-hunt-raw.jsonl');
+}
+
+/**
+ * Overwritten on every Bug Hunt run — only the most recent run's outcome
+ * matters to the UI, mirroring `retentionLogPath`/`scheduleLastRunPath`.
+ */
+export function lastBugHuntPath(projectId: string): string {
+  return path.join(watcherDir(projectId), 'last-bug-hunt.json');
+}
+
 export function claudeSessionsDir(projectId: string): string {
   return path.join(projectDir(projectId), 'claude-sessions');
 }

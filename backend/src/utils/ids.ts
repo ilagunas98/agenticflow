@@ -39,3 +39,7 @@ export function ideationFileName(seq: number, slug: string): string {
 export function suggestionFileName(seq: number, slug: string): string {
   return `${String(seq).padStart(4, '0')}-suggestion-${slug}.md`;
 }
+
+export function bugFileName(seq: number, slug: string): string {
+  return `${String(seq).padStart(4, '0')}-bug-${slug}.md`;
+}

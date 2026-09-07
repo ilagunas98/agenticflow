@@ -11,6 +11,7 @@ import { MAX_INLINE_DIFF_CHARS } from '../src/claude/promptBudget.js';
 import * as paths from '../src/projects/paths.js';
 import { createProject, getProject } from '../src/projects/projectStore.js';
 import type { Project } from '../src/projects/schemas.js';
+import { writeFrontmatterDoc } from '../src/utils/markdown.js';
 
 // Covers claude/contextAssembly.ts — the file that decides what every Claude
 // stage in the pipeline is told, and therefore what each one costs. It was
@@ -350,6 +351,65 @@ describe('context assembly: claude/contextAssembly.ts', () => {
       const { userPrompt } = await assembleBugfixContext(project, LOOP);
       expect(userPrompt).toContain('## What the Implementation stage reported');
       expect(userPrompt).not.toContain('Agent delegations');
+    });
+  });
+
+  /**
+   * loop-0022's addition: a bug-vs-feature hint derived from the loop's own
+   * `idea.md` frontmatter `kind` field (see loopLifecycle.ts's
+   * readLoopIdeaSnapshot). This must land entirely in the dynamic half — a
+   * `kind: 'bug'` loop's hint is by definition loop-specific, and slipping it
+   * before the cache boundary would poison the shared static prefix (see the
+   * 'cacheable static prefix' describe block above, which this loop's own
+   * idea.md must not break).
+   */
+  describe("bug-report hint (loop idea's kind)", () => {
+    const BUG_LOOP = 'loop-0002';
+    const FEATURE_LOOP = 'loop-0003';
+
+    beforeAll(async () => {
+      await fs.mkdir(paths.loopDir(PROJECT_ID, BUG_LOOP), { recursive: true });
+      await fs.mkdir(paths.loopDir(PROJECT_ID, FEATURE_LOOP), { recursive: true });
+      await fs.writeFile(
+        paths.loopIdeaPath(PROJECT_ID, BUG_LOOP),
+        writeFrontmatterDoc({ id: 'idea-0002', kind: 'bug' }, '# The export button is broken\n\nFix it.'),
+        'utf8',
+      );
+      await fs.writeFile(
+        paths.loopIdeaPath(PROJECT_ID, FEATURE_LOOP),
+        writeFrontmatterDoc({ id: 'idea-0003', kind: 'feature' }, '# Add a settings screen\n\nBuild it.'),
+        'utf8',
+      );
+    });
+
+    it("adds the bug-report hint to the dynamic half when the loop's idea kind is 'bug'", async () => {
+      const { systemPrompt } = await assemblePlanningContext(project, BUG_LOOP);
+      expect(dynamicTail(systemPrompt)).toContain('bug report');
+      expect(staticPrefix(systemPrompt)).not.toContain('bug report');
+    });
+
+    it("omits the hint when the loop's idea kind is 'feature'", async () => {
+      const { systemPrompt } = await assemblePlanningContext(project, FEATURE_LOOP);
+      expect(systemPrompt.join('')).not.toContain('bug report');
+    });
+
+    it('omits the hint for a loop with no idea.md at all (pre-existing loops, or a missing snapshot)', async () => {
+      const { systemPrompt } = await assemblePlanningContext(project, LOOP);
+      expect(systemPrompt.join('')).not.toContain('bug report');
+    });
+
+    it("does not disturb the byte-identical static prefix across two different projects' bug loops", async () => {
+      await fs.mkdir(paths.loopDir(OTHER_PROJECT_ID, BUG_LOOP), { recursive: true });
+      await fs.writeFile(
+        paths.loopIdeaPath(OTHER_PROJECT_ID, BUG_LOOP),
+        writeFrontmatterDoc({ id: 'idea-0002', kind: 'bug' }, '# A different bug\n\nFix that one too.'),
+        'utf8',
+      );
+      const [a, b] = await Promise.all([
+        assemblePlanningContext(project, BUG_LOOP),
+        assemblePlanningContext(otherProject, BUG_LOOP),
+      ]);
+      expect(staticPrefix(a.systemPrompt)).toBe(staticPrefix(b.systemPrompt));
     });
   });
 });

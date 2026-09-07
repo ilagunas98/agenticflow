@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import { SYSTEM_PROMPT_DYNAMIC_BOUNDARY } from '@anthropic-ai/claude-agent-sdk';
 import { ensureRepoMap } from '../knowledge/repoMap.js';
+import { readLoopIdeaSnapshot } from '../orchestrator/loopLifecycle.js';
 import * as paths from '../projects/paths.js';
 import type { Project } from '../projects/schemas.js';
 import {
@@ -151,11 +152,12 @@ export async function assemblePlanningContext(
   loopId: string,
   opts: StageContextOptions = {},
 ): Promise<PlanningContext> {
-  const [ideaMd, knowledgeIndex, repoMap, spendLedger] = await Promise.all([
+  const [ideaMd, knowledgeIndex, repoMap, spendLedger, ideaSnapshot] = await Promise.all([
     readIfExists(paths.loopIdeaPath(project.id, loopId)),
     readIfExists(paths.knowledgeIndexPath(project.id)),
     ensureRepoMap(project.id),
     readSpendLedger(project.id),
+    readLoopIdeaSnapshot(project.id, loopId),
   ]);
 
   const loopNumber = Number.parseInt(loopId.replace('loop-', ''), 10);
@@ -174,6 +176,13 @@ export async function assemblePlanningContext(
     // Project-specific calibration data, so it belongs in the dynamic half —
     // never before the cache boundary.
     tokenHistorySection(summarizeStageSpendHistory(spendLedger)),
+    // This loop's idea `kind` lives in per-loop idea.md frontmatter, never in
+    // anything before the cache boundary — a bug-vs-feature hint here is
+    // exactly the kind of loop-specific fact that would poison the shared
+    // static prefix if it leaked upstream of it.
+    ideaSnapshot?.kind === 'bug' &&
+      "This loop's idea is a bug report — the goal of Planning is to diagnose the cause and produce a fix " +
+        'plan, not design a new feature.',
     // On a resumed retry the notes lead the new turn instead, so they are not
     // also pinned into the system prompt.
     !opts.resumed && rejectionSection('plan', opts.rejectionNotes),

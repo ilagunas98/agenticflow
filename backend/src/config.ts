@@ -24,6 +24,18 @@ const envSchema = z.object({
     .transform((v) => v === 'true'),
   SUGGESTIONS_MODEL: z.string().default('claude-haiku-4-5-20251001'),
   SUGGESTIONS_MAX_TURNS: z.coerce.number().int().positive().default(12),
+  // On-demand Bug Hunt generator (watcher/bugHuntGenerator.ts): a full-repo,
+  // read-only scan for latent bugs, triggered explicitly via
+  // POST /:id/ideation/bug-hunt rather than after every stage completion like
+  // the suggestion scan. Its own model/turn budget, independently tunable from
+  // SUGGESTIONS_*, since a full-repo bug hunt is a heavier read than a
+  // since-last-commit diff scan.
+  BUG_HUNT_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  BUG_HUNT_MODEL: z.string().default('claude-haiku-4-5-20251001'),
+  BUG_HUNT_MAX_TURNS: z.coerce.number().int().positive().default(30),
   // The repo orientation map injected into every stage prompt, so a stage starts
   // oriented instead of re-surveying `code/` with Glob/Grep/Read on every cold
   // session. Refreshed on the same cheap model as suggestions; disabling it
@@ -197,6 +209,9 @@ export const config = {
   suggestionsEnabled: parsed.SUGGESTIONS_ENABLED,
   suggestionsModel: parsed.SUGGESTIONS_MODEL,
   suggestionsMaxTurns: parsed.SUGGESTIONS_MAX_TURNS,
+  bugHuntEnabled: parsed.BUG_HUNT_ENABLED,
+  bugHuntModel: parsed.BUG_HUNT_MODEL,
+  bugHuntMaxTurns: parsed.BUG_HUNT_MAX_TURNS,
   repoMapEnabled: parsed.REPO_MAP_ENABLED,
   repoMapMaxTurns: parsed.REPO_MAP_MAX_TURNS,
   repoMapMaxChars: parsed.REPO_MAP_MAX_CHARS,

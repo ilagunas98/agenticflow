@@ -12,6 +12,8 @@ const SECTIONS = [
   { id: 'server-settings', label: 'Server settings' },
   { id: 'updating', label: 'Updating this app' },
   { id: 'retention', label: 'Artifact retention' },
+  { id: 'bug-reports', label: 'Bug reports' },
+  { id: 'bug-hunt', label: 'Bug Hunt' },
   { id: 'scheduling', label: 'Scheduling a stage' },
   { id: 'usage', label: 'Usage limits and retries' },
   { id: 'autonomous-mode', label: 'Autonomous Mode' },
@@ -761,6 +763,54 @@ export function HelpPage() {
                 </tbody>
               </table>
             </div>
+          </section>
+
+          <section className="help-section" id="bug-reports">
+            <h2>Bug reports</h2>
+            <p>
+              The ideation inbox splits into two tabs: <strong>Features</strong> (free-form ideas, exactly as
+              before) and <strong>Bugs</strong>. A bug report is a separate kind of ideation entry — a fixed
+              title / &ldquo;What&apos;s the bug?&rdquo; / &ldquo;What triggered it?&rdquo; shape instead of
+              free-form Markdown — but it is still just an entry in the same inbox: it can be edited, archived,
+              or promoted exactly the way a feature idea can, and it shows up next to feature entries&apos; badges
+              (&ldquo;You&rdquo;, &ldquo;From repo scan&rdquo;) with its own — &ldquo;Found by Bug Hunt&rdquo; for
+              ones the scanner below found.
+            </p>
+            <p>
+              You can also start a bug report from the <Link to="/submit">Submit</Link> page — a{' '}
+              <strong>Feature / Bug</strong> toggle at the top switches the form&apos;s fields. Unlike a feature,
+              a bug report from that page only offers <strong>Add to bug inbox</strong>: there is no immediate
+              &ldquo;fix it now&rdquo; equivalent to a feature&apos;s <strong>Build it now</strong>. Every bug
+              report lands in the inbox first and is promoted from there when you&apos;re ready.
+            </p>
+            <p className="callout-info">
+              <strong>There is no separate &ldquo;quick fix&rdquo; stage.</strong> Promoting a bug report starts a
+              loop exactly the way promoting a feature idea does — Planning, Agent Design, Implementation, Bug
+              Fix, with your review at each gate. The only difference bug-vs-feature makes is what Planning is
+              told the loop is for.
+            </p>
+          </section>
+
+          <section className="help-section" id="bug-hunt">
+            <h2>Bug Hunt</h2>
+            <p>
+              The repo watcher already scans automatically after every Implementation and Bug Fix, looking at
+              what changed since the last scan and proposing follow-up feature ideas. <strong>Bug Hunt</strong>{' '}
+              is a separate, on-demand scan: instead of looking at a commit delta, it reads the whole repository
+              looking specifically for bugs, and it only ever runs when you ask for it — from the{' '}
+              <strong>Bug Hunt</strong> button on the ideation inbox&apos;s Bugs tab.
+            </p>
+            <p>
+              A finished hunt drops each finding into the inbox as its own bug report (<code className="help-inline">source: bug_hunt</code>),
+              ready to review, edit, or promote like any other entry. The Bugs tab shows a{' '}
+              <strong>Last hunt</strong> line — how many bugs the most recent run found, and when — so you can
+              tell at a glance whether it&apos;s worth running again.
+            </p>
+            <p className="muted">
+              Like the commit-delta scan, a hunt that&apos;s already running for a project refuses a second
+              concurrent request rather than queuing one, and the button disables itself while a run is in
+              flight.
+            </p>
           </section>
 
           <section className="help-section" id="scheduling">

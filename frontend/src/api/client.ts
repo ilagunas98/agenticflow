@@ -137,6 +137,32 @@ async function requestRemote<T>(path: string, init?: RequestInit): Promise<T> {
   return res.text() as unknown as Promise<T>;
 }
 
+/**
+ * `GET /:id/ideation/bug-hunt/last` — 404 means "no Bug Hunt has run yet",
+ * a normal permanent state rather than a failure (same posture as `LoopIdea`'s
+ * 404, per CLAUDE.md's ideation-map notes). There's no existing precedent in
+ * this file for a single-object read that's 404-tolerant *inside* the client
+ * function itself (`LoopIdea`'s 404 is instead handled by its one caller,
+ * `lib/useLoopTitles.ts`) — this reads the response directly rather than
+ * through the shared `request()` helper, whose thrown `Error` doesn't retain
+ * the status code needed to tell "never run" apart from a real failure.
+ * Flagging this as a guessed convention for review.
+ */
+async function requestBugHuntLast(id: string): Promise<BugHuntLastRun | null> {
+  const res = await fetch(`${BASE_URL}/api/projects/${id}/ideation/bug-hunt/last`, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(AUTH_TOKEN ? { Authorization: `Bearer ${AUTH_TOKEN}` } : {}),
+    },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`GET /:id/ideation/bug-hunt/last failed: ${res.status} ${text}`);
+  }
+  return res.json() as Promise<BugHuntLastRun>;
+}
+
 export function sseUrl(path: string): string {
   // `new URL` needs a base when BASE_URL is empty (same-origin), which is the default.
   const url = new URL(`${BASE_URL}${path}`, window.location.origin);
@@ -507,8 +533,14 @@ export interface StateAndHistory {
   autonomousUpdatedBy?: 'human' | 'system';
 }
 
-export type IdeationSource = 'human' | 'suggestion';
+export type IdeationSource = 'human' | 'suggestion' | 'bug_hunt';
 export type IdeationStatus = 'pending' | 'consumed' | 'archived';
+/**
+ * Feature vs. bug report. Defaulted server-side to `'feature'` for every
+ * pre-existing entry, so this is never optional here — mirrors
+ * `backend/src/projects/schemas.ts`'s `ideationKindSchema`.
+ */
+export type IdeationKind = 'feature' | 'bug';
 
 export interface IdeationEntry {
   id: string;
@@ -521,6 +553,7 @@ export interface IdeationEntry {
   consumedAt?: string;
   loopId?: string;
   fromCommits?: string[];
+  kind: IdeationKind;
 }
 
 export interface IdeationInbox {
@@ -534,6 +567,27 @@ export interface ScanResult {
   reason?: string;
   commits?: number;
   headSha?: string;
+}
+
+/**
+ * `POST /:id/ideation/bug-hunt`'s success shape — mirrors `ScanResult`'s
+ * `{started, reason?}` core. Unlike the commit-delta scan (which can 200 with
+ * `started: false` when there's nothing new to scan), the Bug Hunt route has
+ * no such no-op case: it either 202s `{started: true}` or refuses outright
+ * (503 no generator registered, 409 already running for this project), both
+ * of which surface as a thrown `Error` from `request()` exactly like any
+ * other refusal in this file.
+ */
+export interface BugHuntStartResult {
+  started: boolean;
+  reason?: string;
+}
+
+/** `GET /:id/ideation/bug-hunt/last`'s success body — see `api.getLastBugHunt`. */
+export interface BugHuntLastRun {
+  at: string;
+  headSha?: string;
+  bugsFound: number;
 }
 
 export interface PlanArtifact {
@@ -873,6 +927,25 @@ export const api = {
     request<void>(`/api/projects/${id}/ideation/${entryId}`, { method: 'DELETE' }),
   scanRepo: (id: string) =>
     request<ScanResult>(`/api/projects/${id}/ideation/scan`, { method: 'POST' }),
+  /**
+   * Bug Fix Mode's human-authored entry point — `POST /:id/ideation/bugs`.
+   * A distinct path from `createIdeationEntry` (features): a fixed
+   * title/description/trigger shape instead of free-form Markdown, always
+   * `kind: 'bug'`, `source: 'human'`. Mirrors `createIdeationEntry`'s
+   * signature and error handling exactly (plain `request()`, throws on 400).
+   */
+  createBugReport: (id: string, input: { title: string; description: string; trigger: string }) =>
+    request<IdeationEntry>(`/api/projects/${id}/ideation/bugs`, { method: 'POST', body: JSON.stringify(input) }),
+  /**
+   * On-demand full-repo Bug Hunt scan — `POST /:id/ideation/bug-hunt`. Unlike
+   * `scanRepo`, this has no "nothing new to scan" 200 case; every refusal
+   * (503 no generator, 409 already running) throws via `request()`'s normal
+   * non-ok handling.
+   */
+  startBugHunt: (id: string) =>
+    request<BugHuntStartResult>(`/api/projects/${id}/ideation/bug-hunt`, { method: 'POST' }),
+  /** See `requestBugHuntLast` for why this doesn't go through `request()`. */
+  getLastBugHunt: (id: string) => requestBugHuntLast(id),
 
   getRemote: (id: string, opts: { refresh?: boolean } = {}) =>
     requestRemote<RemoteInfo>(`/api/projects/${id}/remote${opts.refresh ? '?refresh=true' : ''}`),

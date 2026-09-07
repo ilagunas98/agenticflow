@@ -7,7 +7,7 @@ import {
   type IdeationFrontmatter,
   ideationFrontmatterSchema,
 } from './schemas.js';
-import { ideationFileName, slugify, suggestionFileName } from '../utils/ids.js';
+import { bugFileName, ideationFileName, slugify, suggestionFileName } from '../utils/ids.js';
 import { readFrontmatterDoc, writeFrontmatterDoc } from '../utils/markdown.js';
 import { logger } from '../utils/logger.js';
 
@@ -88,6 +88,7 @@ export interface NewIdeationEntry {
   body: string;
   source?: IdeationFrontmatter['source'];
   fromCommits?: string[];
+  kind?: IdeationFrontmatter['kind'];
 }
 
 export async function createIdeationEntry(
@@ -99,9 +100,16 @@ export async function createIdeationEntry(
 
   const seq = await nextSequence(projectId);
   const source = input.source ?? 'human';
+  const kind = input.kind ?? 'feature';
   const slug = slugify(input.title);
+  // Filename picked by kind first — a bug report gets `bugFileName` regardless
+  // of its source — falling back to today's source-based choice otherwise.
   const fileName =
-    source === 'suggestion' ? suggestionFileName(seq, slug) : ideationFileName(seq, slug);
+    kind === 'bug'
+      ? bugFileName(seq, slug)
+      : source === 'suggestion'
+        ? suggestionFileName(seq, slug)
+        : ideationFileName(seq, slug);
 
   const frontmatter: IdeationFrontmatter = {
     id: `idea-${String(seq).padStart(4, '0')}`,
@@ -110,6 +118,7 @@ export async function createIdeationEntry(
     createdAt: new Date().toISOString(),
     title: input.title,
     fromCommits: input.fromCommits,
+    kind,
   };
 
   await fs.writeFile(path.join(dir, fileName), renderEntry(frontmatter, input.body), 'utf8');

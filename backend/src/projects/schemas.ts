@@ -153,8 +153,19 @@ export const historyEntrySchema = z.object({
 });
 export type HistoryEntry = z.infer<typeof historyEntrySchema>;
 
-export const ideationSourceSchema = z.enum(['human', 'suggestion']);
+export const ideationSourceSchema = z.enum(['human', 'suggestion', 'bug_hunt']);
 export const ideationStatusSchema = z.enum(['pending', 'consumed', 'archived']);
+
+/**
+ * `'feature'` is every ideation entry this app has ever produced before this
+ * field existed, which is exactly why it defaults rather than requires: an
+ * on-disk entry with no `kind` field must keep parsing, and it should read as
+ * a feature. `'bug'` entries are produced by the human bug-report form
+ * (`POST /:id/ideation/bugs`) or the Bug Hunt generator
+ * (`source: 'bug_hunt'`) — see contextAssembly.ts's `assemblePlanningContext`
+ * for the one place `kind` changes Planning's behavior.
+ */
+export const ideationKindSchema = z.enum(['feature', 'bug']);
 
 export const ideationFrontmatterSchema = z.object({
   id: z.string(),
@@ -167,6 +178,13 @@ export const ideationFrontmatterSchema = z.object({
   loopId: z.string().optional(),
   /** For `source: suggestion` — the commit range the repo scan derived this from. */
   fromCommits: z.array(z.string()).optional(),
+  /**
+   * Feature vs. bug report. Defaulted (never required) so every pre-existing
+   * on-disk entry without this field still parses, as a feature. Immutable
+   * after creation, same as `source` — see ideationStore.ts's
+   * `createIdeationEntry`/`updateIdeationEntry`.
+   */
+  kind: ideationKindSchema.default('feature'),
 });
 export type IdeationFrontmatter = z.infer<typeof ideationFrontmatterSchema>;
 
@@ -187,6 +205,22 @@ export const suggestionsSubmissionSchema = z.object({
   suggestions: z.array(suggestionSchema).default([]),
 });
 export type SuggestionsSubmission = z.infer<typeof suggestionsSubmissionSchema>;
+
+/**
+ * One bug report — either human-authored (`POST /:id/ideation/bugs`) or
+ * produced by the Bug Hunt generator's `submit_bug_reports` tool. Modeled
+ * directly on `suggestionSchema`/`suggestionsSubmissionSchema` above.
+ */
+export const bugReportSchema = z.object({
+  title: z.string().min(1),
+  description: z.string().min(1),
+  trigger: z.string().min(1),
+});
+
+export const bugReportsSubmissionSchema = z.object({
+  bugs: z.array(bugReportSchema).default([]),
+});
+export type BugReportsSubmission = z.infer<typeof bugReportsSubmissionSchema>;
 
 /**
  * A commit message for the auto-commit that runs before a push. `subject` is

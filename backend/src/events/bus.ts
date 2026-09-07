@@ -10,6 +10,10 @@ export type PipelineEventType =
   | 'cost'
   | 'loop_completed'
   | 'suggestions_ready'
+  // On-demand, full-repo Bug Hunt scan (watcher/bugHuntGenerator.ts) —
+  // published on successful completion, alongside `suggestions_ready`'s
+  // publish site pattern. Payload: `{ count, costUsd, headSha }`.
+  | 'bug_hunt_ready'
   // Payload: `{ ok, trigger: 'manual' | 'loop_completed', branch?, sha?, error?, kind?,
   // attempts?, retrying? }`. `error` (when present) is already scrubbed by the
   // publishing caller — see git/remoteClient.ts's scrubSecrets. `attempts`/

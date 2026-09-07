@@ -7,6 +7,8 @@ import {
   agentTeamManifestSchema,
   agentTeamSubmissionSchema,
   bugfixSubmissionSchema,
+  bugReportsSubmissionSchema,
+  type BugReportsSubmission,
   implementationCompletionSchema,
   planSubmissionSchema,
   stageTokenEstimateSchema,
@@ -30,6 +32,7 @@ export const SUBMIT_AGENT_TEAM_TOOL = 'submit_agent_team';
 export const MARK_IMPLEMENTATION_COMPLETE_TOOL = 'mark_implementation_complete';
 export const SUBMIT_LEARNINGS_TOOL = 'submit_learnings';
 export const SUBMIT_SUGGESTIONS_TOOL = 'submit_suggestions';
+export const SUBMIT_BUG_REPORTS_TOOL = 'submit_bug_reports';
 export const SUBMIT_COMMIT_MESSAGE_TOOL = 'submit_commit_message';
 export const SUBMIT_RELEASE_NOTES_TOOL = 'submit_release_notes';
 export const SUBMIT_REPO_MAP_TOOL = 'submit_repo_map';
@@ -42,6 +45,7 @@ export const SUBMIT_AGENT_TEAM_MCP_NAME = mcpName(SUBMIT_AGENT_TEAM_TOOL);
 export const MARK_IMPLEMENTATION_COMPLETE_MCP_NAME = mcpName(MARK_IMPLEMENTATION_COMPLETE_TOOL);
 export const SUBMIT_LEARNINGS_MCP_NAME = mcpName(SUBMIT_LEARNINGS_TOOL);
 export const SUBMIT_SUGGESTIONS_MCP_NAME = mcpName(SUBMIT_SUGGESTIONS_TOOL);
+export const SUBMIT_BUG_REPORTS_MCP_NAME = mcpName(SUBMIT_BUG_REPORTS_TOOL);
 export const SUBMIT_COMMIT_MESSAGE_MCP_NAME = mcpName(SUBMIT_COMMIT_MESSAGE_TOOL);
 export const SUBMIT_RELEASE_NOTES_MCP_NAME = mcpName(SUBMIT_RELEASE_NOTES_TOOL);
 export const SUBMIT_REPO_MAP_MCP_NAME = mcpName(SUBMIT_REPO_MAP_TOOL);
@@ -392,6 +396,54 @@ export function buildSuggestionsServer(onSubmitted: (submission: SuggestionsSubm
   );
 
   return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitSuggestions] });
+}
+
+/**
+ * Builds the Bug Hunt generator's `submit_bug_reports` server. Capture-only,
+ * for the same reason as `submit_suggestions`: this isn't a pipeline gate, so
+ * persistence stays with the caller (see watcher/bugHuntGenerator.ts /
+ * watcher/bugHuntStore.ts) rather than happening from inside the tool.
+ */
+export function buildBugReportsServer(onSubmitted: (submission: BugReportsSubmission) => void) {
+  const submitBugReports = tool(
+    SUBMIT_BUG_REPORTS_TOOL,
+    'Submit the bugs you found in this repository. Call this exactly once, even if you found no bugs ' +
+      '(submit an empty list). Describe only the bug and what triggers/reproduces it — do NOT propose a fix ' +
+      'or a fix plan; that happens later, only if this bug is promoted into the pipeline. This is the ONLY ' +
+      'way to finish.',
+    {
+      bugs: z
+        .array(
+          z.object({
+            title: z.string().min(1).describe('A short, specific title for the bug.'),
+            description: z
+              .string()
+              .min(1)
+              .describe("What the bug is — the incorrect behavior, cited against the specific file(s)/line(s) involved. Do not describe or suggest a fix."),
+            trigger: z
+              .string()
+              .min(1)
+              .describe('What triggers or reproduces it — concrete steps, inputs, or conditions.'),
+          }),
+        )
+        .default([])
+        .describe('Zero or more bug findings. Prefer a few concrete, verified findings over a long speculative list.'),
+    },
+    async (args) => {
+      const submission = bugReportsSubmissionSchema.parse(args);
+      onSubmitted(submission);
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: `${submission.bugs.length} bug(s) recorded to the ideation inbox. You may end your turn now.`,
+          },
+        ],
+      };
+    },
+  );
+
+  return createSdkMcpServer({ name: SUBMISSIONS_SERVER_NAME, version: '0.1.0', tools: [submitBugReports] });
 }
 
 /**

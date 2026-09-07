@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type IdeationEntry } from '../api/client';
+import { api, type IdeationEntry, type IdeationKind } from '../api/client';
 import { MarkdownViewer } from '../components/MarkdownViewer';
 import {
   ScheduleChoice,
@@ -11,13 +11,31 @@ import {
   describeStart,
 } from '../components/ScheduleChoice';
 
+// Mirrors RetentionPanel.tsx/SchedulePanel.tsx's identically-named helper —
+// there's no shared time-formatting util in this codebase yet, so this is a
+// third copy rather than a new import.
+function timeAgo(iso: string): string {
+  const deltaMs = Date.now() - new Date(iso).getTime();
+  const seconds = Math.round(deltaMs / 1000);
+  if (seconds < 5) return 'just now';
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.round(hours / 24);
+  return `${days}d ago`;
+}
+
 function SourceBadge({ source }: { source: IdeationEntry['source'] }) {
-  const isSuggestion = source === 'suggestion';
-  return (
-    <span className={`badge ${isSuggestion ? 'badge-cyan' : 'badge-violet'}`}>
-      {isSuggestion ? 'From repo scan' : 'You'}
-    </span>
-  );
+  if (source === 'suggestion') {
+    return <span className="badge badge-cyan">From repo scan</span>;
+  }
+  if (source === 'bug_hunt') {
+    return <span className="badge badge-cyan">Found by Bug Hunt</span>;
+  }
+  // source === 'human' — same label regardless of kind (feature or bug).
+  return <span className="badge badge-violet">You</span>;
 }
 
 function StatusPill({ entry }: { entry: IdeationEntry }) {
@@ -75,6 +93,89 @@ function NewIdeaForm({ projectId }: { projectId: string }) {
           value={body}
           onChange={(e) => setBody(e.target.value)}
           placeholder="What should the next loop build, and why?"
+        />
+      </label>
+      <div className="row">
+        <button type="submit" className="btn btn-primary" disabled={create.isPending}>
+          {create.isPending ? 'Saving…' : 'Add to inbox'}
+        </button>
+        <button type="button" className="btn btn-ghost" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+      </div>
+      {create.isError && <p className="callout-error">{(create.error as Error).message}</p>}
+    </form>
+  );
+}
+
+/**
+ * Bug Fix Mode's human-authored entry point — a fixed title/description/trigger
+ * shape (mirrors `POST /:id/ideation/bugs`) instead of `NewIdeaForm`'s
+ * free-form Markdown. Both write into the same ideation inbox; only `kind`
+ * and the body shape differ.
+ */
+function NewBugForm({ projectId }: { projectId: string }) {
+  const queryClient = useQueryClient();
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [trigger, setTrigger] = useState('');
+  const [open, setOpen] = useState(false);
+
+  const create = useMutation({
+    mutationFn: () => api.createBugReport(projectId, { title, description, trigger }),
+    onSuccess: () => {
+      setTitle('');
+      setDescription('');
+      setTrigger('');
+      setOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ['ideation', projectId] });
+    },
+  });
+
+  if (!open) {
+    return (
+      <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}>
+        + Report a bug
+      </button>
+    );
+  }
+
+  return (
+    <form
+      className="card stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        create.mutate();
+      }}
+    >
+      <h3 style={{ margin: 0 }}>New bug report</h3>
+      <label className="field">
+        <span className="field-label">Title</span>
+        <input
+          required
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="Export button does nothing on Safari"
+        />
+      </label>
+      <label className="field">
+        <span className="field-label">What&apos;s the bug?</span>
+        <textarea
+          required
+          rows={5}
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          placeholder="What happens, and what should happen instead?"
+        />
+      </label>
+      <label className="field">
+        <span className="field-label">What triggered it?</span>
+        <textarea
+          required
+          rows={5}
+          value={trigger}
+          onChange={(e) => setTrigger(e.target.value)}
+          placeholder="Steps to reproduce, or what you were doing right before it happened"
         />
       </label>
       <div className="row">
@@ -266,14 +367,18 @@ function EntryCard({
 
 /**
  * The ideation inbox — where each loop begins. Human-authored ideas and the repo
- * watcher's post-Implementation/Bug-Fix suggestions sit side by side; promoting
- * one consumes it and starts the next loop at PLANNING.
+ * watcher's post-Implementation/Bug-Fix suggestions sit side by side, split into
+ * a Features tab and a Bugs tab; promoting an entry (from either tab — `EntryCard`
+ * is reused unmodified) consumes it and starts the next loop at PLANNING. There is
+ * no separate "quick fix" stage: a promoted bug report goes through the exact same
+ * full pipeline loop as a feature.
  */
 export function IdeationPage() {
   const { id } = useParams<{ id: string }>();
   const projectId = id!;
   const queryClient = useQueryClient();
   const [showConsumed, setShowConsumed] = useState(false);
+  const [kindTab, setKindTab] = useState<IdeationKind>('feature');
 
   const inboxQuery = useQuery({
     queryKey: ['ideation', projectId],
@@ -290,10 +395,29 @@ export function IdeationPage() {
     },
   });
 
+  const bugHuntLastQuery = useQuery({
+    queryKey: ['bugHuntLast', projectId],
+    queryFn: () => api.getLastBugHunt(projectId),
+  });
+
+  const bugHunt = useMutation({
+    mutationFn: () => api.startBugHunt(projectId),
+    onSuccess: () => {
+      // Same background-run treatment as `scan` above, plus refreshing the
+      // "Last hunt: …" line once the run has had a moment to finish.
+      setTimeout(() => {
+        void queryClient.invalidateQueries({ queryKey: ['ideation', projectId] });
+        void queryClient.invalidateQueries({ queryKey: ['bugHuntLast', projectId] });
+      }, 4000);
+    },
+  });
+
   const inbox = inboxQuery.data;
   const entries = inbox?.entries ?? [];
-  const pending = entries.filter((e) => e.status === 'pending');
-  const consumed = entries.filter((e) => e.status !== 'pending');
+  const kindEntries = entries.filter((e) => e.kind === kindTab);
+  const pending = kindEntries.filter((e) => e.status === 'pending');
+  const consumed = kindEntries.filter((e) => e.status !== 'pending');
+  const lastHunt = bugHuntLastQuery.data;
 
   return (
     <div className="page-narrow">
@@ -311,19 +435,65 @@ export function IdeationPage() {
         </div>
       </div>
 
-      <div className="row section">
-        <NewIdeaForm projectId={projectId} />
-        <button type="button" className="btn btn-ghost" disabled={scan.isPending} onClick={() => scan.mutate()}>
-          {scan.isPending ? 'Scanning…' : 'Scan repo for suggestions'}
+      <div className="row section" style={{ gap: 8 }}>
+        <button
+          type="button"
+          className={`btn btn-sm ${kindTab === 'feature' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setKindTab('feature')}
+        >
+          Features
+        </button>
+        <button
+          type="button"
+          className={`btn btn-sm ${kindTab === 'bug' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setKindTab('bug')}
+        >
+          Bugs
         </button>
       </div>
 
-      {scan.isError && <p className="callout-error">{(scan.error as Error).message}</p>}
-      {scan.data && !scan.data.started && <p className="callout-info">{scan.data.reason}</p>}
-      {scan.data?.started && (
-        <p className="callout-info">
-          Scanning {scan.data.commits} commit(s) — suggestions will appear here shortly.
-        </p>
+      {kindTab === 'feature' ? (
+        <>
+          <div className="row section">
+            <NewIdeaForm projectId={projectId} />
+            <button type="button" className="btn btn-ghost" disabled={scan.isPending} onClick={() => scan.mutate()}>
+              {scan.isPending ? 'Scanning…' : 'Scan repo for suggestions'}
+            </button>
+          </div>
+
+          {scan.isError && <p className="callout-error">{(scan.error as Error).message}</p>}
+          {scan.data && !scan.data.started && <p className="callout-info">{scan.data.reason}</p>}
+          {scan.data?.started && (
+            <p className="callout-info">
+              Scanning {scan.data.commits} commit(s) — suggestions will appear here shortly.
+            </p>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="row section">
+            <NewBugForm projectId={projectId} />
+            <button type="button" className="btn btn-ghost" disabled={bugHunt.isPending} onClick={() => bugHunt.mutate()}>
+              {bugHunt.isPending ? 'Scanning…' : 'Bug Hunt'}
+            </button>
+          </div>
+
+          <p className="field-hint section">
+            Bug reports live separately from feature ideas. Bug Hunt is an on-demand full-repo scan, distinct from
+            the automatic scan that runs after every Implementation and Bug Fix.{' '}
+            <Link to="/help#bug-reports" className="help-link">Learn more →</Link>
+          </p>
+
+          {bugHunt.isError && <p className="callout-error">{(bugHunt.error as Error).message}</p>}
+          {bugHunt.data?.started && (
+            <p className="callout-info">Bug Hunt running — findings will appear here shortly.</p>
+          )}
+          {lastHunt && (
+            <p className="muted" style={{ fontSize: '0.85rem' }}>
+              Last hunt: {lastHunt.bugsFound} bug{lastHunt.bugsFound === 1 ? '' : 's'} found, {timeAgo(lastHunt.at)}
+            </p>
+          )}
+        </>
       )}
 
       {inbox && !inbox.canStartLoop && (
@@ -345,7 +515,9 @@ export function IdeationPage() {
         <div className="section-title">Pending ({pending.length})</div>
         {pending.length === 0 && !inboxQuery.isLoading && (
           <p className="muted">
-            Nothing waiting. Add an idea above, or scan the repo to have Claude propose follow-up work.
+            {kindTab === 'feature'
+              ? 'Nothing waiting. Add an idea above, or scan the repo to have Claude propose follow-up work.'
+              : 'Nothing waiting. Report a bug above, or run a Bug Hunt to have Claude look for issues.'}
           </p>
         )}
         <div className="stack">

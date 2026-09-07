@@ -12,6 +12,10 @@ export type PipelineEventType =
   | 'cost'
   | 'loop_completed'
   | 'suggestions_ready'
+  // On-demand, full-repo Bug Hunt scan (watcher/bugHuntGenerator.ts) — mirrors
+  // `suggestions_ready`'s publish site and query-invalidation handling below.
+  // Payload: `{ count, costUsd, headSha }`.
+  | 'bug_hunt_ready'
   | 'remote_push'
   | 'mirror_sync'
   // Server-wide, published with projectId '*'. The GUI polls /api/app/update
@@ -93,8 +97,9 @@ export function useProjectEvents(projectId: string | undefined) {
         void queryClient.invalidateQueries({ queryKey: ['projects'] });
       }
       // A finished loop frees the ideation inbox to start the next one, and a
-      // finished repo scan drops new suggestions into it.
-      if (event.type === 'loop_completed' || event.type === 'suggestions_ready') {
+      // finished repo scan (commit-delta or on-demand Bug Hunt) drops new
+      // entries into it.
+      if (event.type === 'loop_completed' || event.type === 'suggestions_ready' || event.type === 'bug_hunt_ready') {
         void queryClient.invalidateQueries({ queryKey: ['ideation', projectId] });
       }
       // A push (manual or auto on loop completion) doesn't change pipeline state —
@@ -201,6 +206,7 @@ export function useProjectEvents(projectId: string | undefined) {
       'cost',
       'loop_completed',
       'suggestions_ready',
+      'bug_hunt_ready',
       'remote_push',
       'mirror_sync',
       'project_deleted',

@@ -123,6 +123,7 @@ export async function startLoop(projectId: string, input: StartLoopInput): Promi
         createdAt: consumed.createdAt,
         consumedAt,
         loopId,
+        kind: consumed.kind,
       },
       consumed.body,
     ),
@@ -158,6 +159,14 @@ export interface LoopIdeaSnapshot {
   ideaId?: string;
   title?: string;
   source?: string;
+  /**
+   * `'feature'` or `'bug'` (see `schemas.ts`'s `ideationKindSchema`). Optional
+   * and read tolerantly, like `source`/`title` — a loop started before this
+   * field existed has no `kind` in its `idea.md` frontmatter, and that must
+   * read as "unknown", never throw. `contextAssembly.ts`'s
+   * `assemblePlanningContext` is the one consumer that branches on it.
+   */
+  kind?: string;
 }
 
 /**
@@ -180,8 +189,8 @@ export async function readLoopIdeaSnapshot(
   } catch {
     return undefined;
   }
-  const { data } = readFrontmatterDoc<{ id?: string; title?: string; source?: string }>(raw);
-  return { ideaId: data.id, title: data.title, source: data.source };
+  const { data } = readFrontmatterDoc<{ id?: string; title?: string; source?: string; kind?: string }>(raw);
+  return { ideaId: data.id, title: data.title, source: data.source, kind: data.kind };
 }
 
 export interface LoopSummary {

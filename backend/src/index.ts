@@ -22,6 +22,10 @@ import {
   registerSuggestionGenerator,
   SuggestionGenerator,
 } from './watcher/suggestionGenerator.js';
+import {
+  BugHuntGeneratorImpl,
+  registerBugHuntGenerator,
+} from './watcher/bugHuntGenerator.js';
 import { logger } from './utils/logger.js';
 
 async function main(): Promise<void> {
@@ -34,6 +38,13 @@ async function main(): Promise<void> {
   // Claude subprocess for post-stage suggestion generation.
   if (config.suggestionsEnabled) {
     registerSuggestionGenerator(new SuggestionGenerator());
+  }
+
+  // On-demand, full-repo Bug Hunt scan — registered only here for the same
+  // reason as the suggestion generator above, so the test suite and seed
+  // scripts never spawn a real Claude subprocess for it.
+  if (config.bugHuntEnabled) {
+    registerBugHuntGenerator(new BugHuntGeneratorImpl());
   }
 
   // Same reasoning: unregistered everywhere else, so the auto-commit that runs

@@ -87,9 +87,12 @@ export function SubmitFeaturePage() {
     refetchInterval: 5000,
   });
 
+  const [mode, setMode] = useState<'feature' | 'bug'>('feature');
   const [pickedId, setPickedId] = useState(searchParams.get('project') ?? '');
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
+  const [bugDescription, setBugDescription] = useState('');
+  const [bugTrigger, setBugTrigger] = useState('');
   const [autonomous, setAutonomous] = useState(false);
   const [scheduleMode, setScheduleMode] = useState<ScheduleMode>('now');
   const [runAtLocal, setRunAtLocal] = useState('');
@@ -123,9 +126,27 @@ export function SubmitFeaturePage() {
     },
   });
 
-  const busy = build.isPending || queue.isPending;
-  const complete = Boolean(projectId && title.trim() && body.trim());
-  const error = build.error ?? queue.error;
+  /**
+   * Bug mode's only send action — no "Fix it now" equivalent to features'
+   * "Build it now". Per the approved plan, bug reports default to inbox-only
+   * (no immediate loop start); a symmetric "Fix it now" is an explicitly
+   * open question in that plan, not yet resolved, so this implements the
+   * stated default rather than guessing at the alternative.
+   */
+  const queueBug = useMutation({
+    mutationFn: () => api.createBugReport(projectId, { title, description: bugDescription, trigger: bugTrigger }),
+    onSuccess: () => {
+      invalidate(projectId);
+      navigate(`/projects/${projectId}/ideation`);
+    },
+  });
+
+  const busy = build.isPending || queue.isPending || queueBug.isPending;
+  const complete =
+    mode === 'feature'
+      ? Boolean(projectId && title.trim() && body.trim())
+      : Boolean(projectId && title.trim() && bugDescription.trim() && bugTrigger.trim());
+  const error = mode === 'feature' ? (build.error ?? queue.error) : queueBug.error;
 
   const schedule = toScheduleTrigger(scheduleMode, runAtLocal);
   const scheduleReady = scheduleIsReady(scheduleMode, runAtLocal);
@@ -138,12 +159,30 @@ export function SubmitFeaturePage() {
 
       <div className="page-header">
         <div>
-          <h1>Submit a feature</h1>
+          <h1>{mode === 'feature' ? 'Submit a feature' : 'Report a bug'}</h1>
           <p style={{ marginTop: 4 }}>
-            Describe what you want built and send it down the pipeline — planning, agent design,
-            implementation and bug fix, with your review at each gate.
+            {mode === 'feature'
+              ? 'Describe what you want built and send it down the pipeline — planning, agent design, implementation and bug fix, with your review at each gate.'
+              : 'Describe what went wrong. Bug reports land in the project’s ideation inbox alongside feature ideas — promoting one later sends it through the exact same pipeline.'}
           </p>
         </div>
+      </div>
+
+      <div className="row section" style={{ gap: 8 }}>
+        <button
+          type="button"
+          className={`btn btn-sm ${mode === 'feature' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setMode('feature')}
+        >
+          Feature
+        </button>
+        <button
+          type="button"
+          className={`btn btn-sm ${mode === 'bug' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setMode('bug')}
+        >
+          Bug
+        </button>
       </div>
 
       {projectsQuery.isLoading && <div className="skeleton loading-line" style={{ height: 80 }} />}
@@ -170,113 +209,172 @@ export function SubmitFeaturePage() {
             </div>
           </div>
 
-          <div className="section">
-            <div className="section-title">2 · What should it do?</div>
-            <div className="card stack">
-              <label className="field">
-                <span className="field-label">Feature</span>
-                <input
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Export the todo list as CSV"
-                />
-              </label>
-              <label className="field">
-                <span className="field-label">Details (Markdown)</span>
-                <textarea
-                  rows={10}
-                  value={body}
-                  onChange={(e) => setBody(e.target.value)}
-                  placeholder={
-                    'What should it do, and what would "done" look like?\n\n' +
-                    'The Planning stage reads this and the existing code, then writes a plan you review — ' +
-                    'so aim for intent and constraints rather than implementation detail.'
-                  }
-                />
-              </label>
+          {mode === 'feature' ? (
+            <div className="section">
+              <div className="section-title">2 · What should it do?</div>
+              <div className="card stack">
+                <label className="field">
+                  <span className="field-label">Feature</span>
+                  <input
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="Export the todo list as CSV"
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">Details (Markdown)</span>
+                  <textarea
+                    rows={10}
+                    value={body}
+                    onChange={(e) => setBody(e.target.value)}
+                    placeholder={
+                      'What should it do, and what would "done" look like?\n\n' +
+                      'The Planning stage reads this and the existing code, then writes a plan you review — ' +
+                      'so aim for intent and constraints rather than implementation detail.'
+                    }
+                  />
+                </label>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="section">
+              <div className="section-title">2 · What&apos;s the bug?</div>
+              <div className="card stack">
+                <label className="field">
+                  <span className="field-label">Title</span>
+                  <input
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="Export button does nothing on Safari"
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">What&apos;s the bug?</span>
+                  <textarea
+                    rows={6}
+                    value={bugDescription}
+                    onChange={(e) => setBugDescription(e.target.value)}
+                    placeholder="What happens, and what should happen instead?"
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">What triggered it?</span>
+                  <textarea
+                    rows={6}
+                    value={bugTrigger}
+                    onChange={(e) => setBugTrigger(e.target.value)}
+                    placeholder="Steps to reproduce, or what you were doing right before it happened"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
 
           <div className="section">
             <div className="section-title">3 · Send it</div>
             <div className="card stack">
-              {selected && !selected.canStartLoop && (
-                // Backend would 409 a second concurrent loop, so don't offer it.
-                <p className="callout-info" style={{ margin: 0 }}>
-                  <strong>{selected.name}</strong> is mid-loop ({selected.currentStage.replace(/_/g, ' ').toLowerCase()}
-                  ), so it can&apos;t start another right now. You can still queue this for when it frees up.
-                </p>
-              )}
-              <label className="checkbox-pill" style={{ alignSelf: 'flex-start' }}>
-                <input type="checkbox" checked={autonomous} onChange={(e) => setAutonomous(e.target.checked)} />
-                Autonomous mode
-              </label>
-              <p className="field-hint" style={{ margin: 0 }}>
-                Approves every review gate automatically; only pauses if plan usage is high. Ends in a pull request
-                instead of a review queue. <Link to="/help#autonomous-mode" className="help-link">Learn more →</Link>
-              </p>
-              <ScheduleChoice
-                label="When to start Planning"
-                mode={scheduleMode}
-                runAtLocal={runAtLocal}
-                onMode={setScheduleMode}
-                onRunAt={setRunAtLocal}
-                disabled={busy}
-              />
-              {schedule ? (
-                <p className="callout-info" style={{ margin: 0 }}>
-                  This will start Planning {describeStart(scheduleMode, runAtLocal)} instead of immediately. The
-                  loop is created now — only the start of Planning is deferred.{' '}
-                  <Link to="/help#scheduling" className="help-link">Learn more →</Link>
-                </p>
-              ) : null}
-              {!scheduleReady && (
-                <p className="callout-warn" style={{ margin: 0 }}>
-                  Pick a time in the future to schedule this decision.
-                </p>
-              )}
-              <div className="row">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={!complete || busy || !selected?.canStartLoop || !scheduleReady}
-                  onClick={() => build.mutate({ schedule })}
-                  title={
-                    selected?.canStartLoop
-                      ? schedule
-                        ? 'Create this loop now and defer Planning to the chosen time'
-                        : 'Start the pipeline on this feature now'
-                      : 'This project already has a loop in flight'
-                  }
-                >
-                  {build.isPending ? (schedule ? 'Scheduling…' : 'Starting…') : schedule ? 'Schedule build →' : 'Build it now →'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  disabled={!complete || busy}
-                  onClick={() => queue.mutate()}
-                >
-                  {queue.isPending ? 'Saving…' : 'Queue in inbox'}
-                </button>
-              </div>
-              <p className="field-hint" style={{ margin: 0 }}>
-                <strong>Build it now</strong> starts a loop immediately (or at the time you schedule).{' '}
-                <strong>Queue in inbox</strong> parks it in the project&apos;s ideation inbox to promote whenever you
-                like.
-              </p>
-              {build.isError && build.error instanceof PipelineApiError ? (
-                <UsageWarningBanner
-                  message={build.error.message}
-                  breaches={build.error.breaches}
-                  pending={build.isPending}
-                  onProceed={() => build.mutate({ acknowledgeRisks: true, schedule })}
-                  onCancel={() => build.reset()}
-                  onSchedule={(trigger) => build.mutate({ schedule: trigger })}
-                  schedulePending={build.isPending}
-                />
+              {mode === 'feature' ? (
+                <>
+                  {selected && !selected.canStartLoop && (
+                    // Backend would 409 a second concurrent loop, so don't offer it.
+                    <p className="callout-info" style={{ margin: 0 }}>
+                      <strong>{selected.name}</strong> is mid-loop ({selected.currentStage.replace(/_/g, ' ').toLowerCase()}
+                      ), so it can&apos;t start another right now. You can still queue this for when it frees up.
+                    </p>
+                  )}
+                  <label className="checkbox-pill" style={{ alignSelf: 'flex-start' }}>
+                    <input type="checkbox" checked={autonomous} onChange={(e) => setAutonomous(e.target.checked)} />
+                    Autonomous mode
+                  </label>
+                  <p className="field-hint" style={{ margin: 0 }}>
+                    Approves every review gate automatically; only pauses if plan usage is high. Ends in a pull request
+                    instead of a review queue. <Link to="/help#autonomous-mode" className="help-link">Learn more →</Link>
+                  </p>
+                  <ScheduleChoice
+                    label="When to start Planning"
+                    mode={scheduleMode}
+                    runAtLocal={runAtLocal}
+                    onMode={setScheduleMode}
+                    onRunAt={setRunAtLocal}
+                    disabled={busy}
+                  />
+                  {schedule ? (
+                    <p className="callout-info" style={{ margin: 0 }}>
+                      This will start Planning {describeStart(scheduleMode, runAtLocal)} instead of immediately. The
+                      loop is created now — only the start of Planning is deferred.{' '}
+                      <Link to="/help#scheduling" className="help-link">Learn more →</Link>
+                    </p>
+                  ) : null}
+                  {!scheduleReady && (
+                    <p className="callout-warn" style={{ margin: 0 }}>
+                      Pick a time in the future to schedule this decision.
+                    </p>
+                  )}
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={!complete || busy || !selected?.canStartLoop || !scheduleReady}
+                      onClick={() => build.mutate({ schedule })}
+                      title={
+                        selected?.canStartLoop
+                          ? schedule
+                            ? 'Create this loop now and defer Planning to the chosen time'
+                            : 'Start the pipeline on this feature now'
+                          : 'This project already has a loop in flight'
+                      }
+                    >
+                      {build.isPending ? (schedule ? 'Scheduling…' : 'Starting…') : schedule ? 'Schedule build →' : 'Build it now →'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={!complete || busy}
+                      onClick={() => queue.mutate()}
+                    >
+                      {queue.isPending ? 'Saving…' : 'Queue in inbox'}
+                    </button>
+                  </div>
+                  <p className="field-hint" style={{ margin: 0 }}>
+                    <strong>Build it now</strong> starts a loop immediately (or at the time you schedule).{' '}
+                    <strong>Queue in inbox</strong> parks it in the project&apos;s ideation inbox to promote whenever you
+                    like.
+                  </p>
+                  {build.isError && build.error instanceof PipelineApiError ? (
+                    <UsageWarningBanner
+                      message={build.error.message}
+                      breaches={build.error.breaches}
+                      pending={build.isPending}
+                      onProceed={() => build.mutate({ acknowledgeRisks: true, schedule })}
+                      onCancel={() => build.reset()}
+                      onSchedule={(trigger) => build.mutate({ schedule: trigger })}
+                      schedulePending={build.isPending}
+                    />
+                  ) : (
+                    error && <p className="callout-error">{(error as Error).message}</p>
+                  )}
+                </>
               ) : (
-                error && <p className="callout-error">{(error as Error).message}</p>
+                <>
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={!complete || busy}
+                      onClick={() => queueBug.mutate()}
+                    >
+                      {queueBug.isPending ? 'Saving…' : 'Add to bug inbox'}
+                    </button>
+                  </div>
+                  <p className="field-hint" style={{ margin: 0 }}>
+                    Bug reports always land in the project&apos;s ideation inbox first — there&apos;s no immediate
+                    &ldquo;fix it now&rdquo; equivalent to a feature&apos;s <strong>Build it now</strong>. Promote it
+                    from the <Link to={`/projects/${projectId}/ideation`}>Bugs tab</Link> when you&apos;re ready to
+                    send it through the pipeline.{' '}
+                    <Link to="/help#bug-reports" className="help-link">Learn more →</Link>
+                  </p>
+                  {error && <p className="callout-error">{(error as Error).message}</p>}
+                </>
               )}
             </div>
           </div>
