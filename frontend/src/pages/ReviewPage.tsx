@@ -442,6 +442,10 @@ function ImplementationReview({ projectId, loopId }: { projectId: string; loopId
     queryKey: ['completion', projectId, loopId],
     queryFn: () => api.getImplementationCompletion(projectId, loopId),
   });
+  const agentTeamUtilizationQuery = useQuery({
+    queryKey: ['agent-team-utilization', projectId, loopId],
+    queryFn: () => api.getAgentTeamUtilization(projectId, loopId),
+  });
   const [questionState, setQuestionState] = useState<Record<number, QuestionAnswerState>>({});
 
   const openQuestions = completionQuery.data?.openQuestions ?? [];
@@ -468,6 +472,12 @@ function ImplementationReview({ projectId, loopId }: { projectId: string; loopId
             </div>
           )}
         </div>
+      )}
+      {agentTeamUtilizationQuery.data && agentTeamUtilizationQuery.data.proposedAgents.length > 0 && (
+        <p className="muted">
+          Agent team utilization: {agentTeamUtilizationQuery.data.invokedAgents.length} of{' '}
+          {agentTeamUtilizationQuery.data.proposedAgents.length} proposed agents invoked
+        </p>
       )}
       {openQuestions.length > 0 && (
         <div className="section">

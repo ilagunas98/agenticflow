@@ -164,6 +164,16 @@ export async function loopsRoutes(app: FastifyInstance): Promise<void> {
     return implementationCompletionSchema.parse(JSON.parse(raw));
   });
 
+  app.get('/:id/loops/:loopId/implementation/agent-team-utilization', async (request, reply) => {
+    const { id, loopId } = request.params as { id: string; loopId: string };
+    const raw = await readIfExists(paths.implementationAgentTeamUtilizationPath(id, loopId));
+    if (!raw) {
+      reply.code(404);
+      return { error: 'No agent-team-utilization report found for this loop.' };
+    }
+    return JSON.parse(raw);
+  });
+
   app.get('/:id/loops/:loopId/bugfix/report', async (request, reply) => {
     const { id, loopId } = request.params as { id: string; loopId: string };
     const raw = await readIfExists(paths.bugfixReportPath(id, loopId));

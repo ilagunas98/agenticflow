@@ -573,6 +573,22 @@ export interface ImplementationCompletion {
   openQuestions: Array<{ question: string; options: string[] }>;
 }
 
+/**
+ * Which subagents Implementation actually invoked, versus which Agent Design
+ * proposed (`implementation/agent-team-utilization.json`), as served by
+ * `GET /:id/loops/:loopId/implementation/agent-team-utilization`. Optional
+ * like `ImplementationCompletion` — absent (404) for loops recorded before
+ * this artifact existed.
+ */
+export interface AgentTeamUtilization {
+  proposedAgents: string[];
+  invokedAgents: string[];
+  unusedAgents: string[];
+  unexpectedInvocations: string[];
+  invocationCounts: Record<string, number>;
+  utilizationRate: number;
+}
+
 export interface BugfixReportArtifact {
   frontmatter: { learningsCount?: number } & Record<string, unknown>;
   markdown: string;
@@ -824,6 +840,8 @@ export const api = {
     request<string>(`/api/projects/${id}/loops/${loopId}/implementation/diff`),
   getImplementationCompletion: (id: string, loopId: string) =>
     request<ImplementationCompletion>(`/api/projects/${id}/loops/${loopId}/implementation/completion`),
+  getAgentTeamUtilization: (id: string, loopId: string) =>
+    request<AgentTeamUtilization>(`/api/projects/${id}/loops/${loopId}/implementation/agent-team-utilization`),
   getBugfixReport: (id: string, loopId: string) =>
     request<BugfixReportArtifact>(`/api/projects/${id}/loops/${loopId}/bugfix/report`),
   getLoopIdea: (id: string, loopId: string) =>

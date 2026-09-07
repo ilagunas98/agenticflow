@@ -146,6 +146,17 @@ export function implementationAgentInvocationsPath(projectId: string, loopId: st
   return path.join(implementationDir(projectId, loopId), 'agent-invocations.json');
 }
 
+/**
+ * How the Implementation stage's actual delegations (agent-invocations.json)
+ * compare against Agent Design's proposed team (`agentTeamManifestPath`),
+ * computed by `claude/agentTeamUtilization.ts` and written unconditionally,
+ * even when the proposed team is unknown — same posture as
+ * `implementationAgentInvocationsPath`.
+ */
+export function implementationAgentTeamUtilizationPath(projectId: string, loopId: string): string {
+  return path.join(implementationDir(projectId, loopId), 'agent-team-utilization.json');
+}
+
 export function implementationCompletionPath(projectId: string, loopId: string): string {
   return path.join(implementationDir(projectId, loopId), 'completion.json');
 }

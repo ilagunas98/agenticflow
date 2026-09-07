@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import { extractAgentInvocations } from '../../claude/agentInvocations.js';
+import { computeAgentTeamUtilization } from '../../claude/agentTeamUtilization.js';
 import { claudeClient, StageSubmissionMissingError, type ClaudeClient } from '../../claude/client.js';
 import { assembleImplementationContext } from '../../claude/contextAssembly.js';
 import { recordSession } from '../../claude/sessionIndex.js';
@@ -11,6 +12,7 @@ import {
 import { currentSha, diffSince, diffStatSince } from '../../git/gitClient.js';
 import * as paths from '../../projects/paths.js';
 import { getProject } from '../../projects/projectStore.js';
+import { agentTeamManifestSchema } from '../../projects/schemas.js';
 import { logger } from '../../utils/logger.js';
 import type { StageHandler, StageRunContext, StageRunResult } from '../orchestrator.js';
 import {
@@ -117,6 +119,41 @@ export class ImplementationStageHandler implements StageHandler {
       JSON.stringify(agentInvocations, null, 2),
       'utf8',
     );
+
+    // Compares that delegation data against Agent Design's proposed team.
+    // Reading the staged manifest is defensive by design: it may be missing,
+    // unreadable, or shaped unexpectedly (an old loop, a promotion that never
+    // ran, a corrupt file), and none of that may turn a successful, paid
+    // Implementation run into a failure over a side-artifact — so any error
+    // here is caught and only logged, falling back to an empty proposed list.
+    try {
+      let proposedAgentNames: string[] = [];
+      try {
+        const manifestRaw = await fs.readFile(
+          paths.agentTeamManifestPath(ctx.projectId, ctx.loopId),
+          'utf8',
+        );
+        const manifest = agentTeamManifestSchema.parse(JSON.parse(manifestRaw));
+        proposedAgentNames = manifest.agents.map((agent) => agent.name);
+      } catch (manifestError) {
+        logger.warn(
+          { projectId: ctx.projectId, loopId: ctx.loopId, err: manifestError },
+          'could not read staged agent-team manifest; treating proposed agent team as empty',
+        );
+      }
+
+      const agentTeamUtilization = computeAgentTeamUtilization(proposedAgentNames, agentInvocations);
+      await fs.writeFile(
+        paths.implementationAgentTeamUtilizationPath(ctx.projectId, ctx.loopId),
+        JSON.stringify(agentTeamUtilization, null, 2),
+        'utf8',
+      );
+    } catch (utilizationError) {
+      logger.warn(
+        { projectId: ctx.projectId, loopId: ctx.loopId, err: utilizationError },
+        'failed to compute/write agent-team-utilization.json; continuing without it',
+      );
+    }
 
     if (!submissionsServer.wasSubmitted()) {
       throw new StageSubmissionMissingError(
