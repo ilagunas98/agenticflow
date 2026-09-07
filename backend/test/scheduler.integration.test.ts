@@ -22,6 +22,7 @@ import {
   cancelScheduledTask,
   createScheduledTask,
   evaluateDue,
+  getRetryScheduleSuggestion,
   getScheduledTask,
   isDue,
   readScheduleHistory,
@@ -34,7 +35,9 @@ import { listIdeationEntries } from '../src/projects/ideationStore.js';
 import { createProject } from '../src/projects/projectStore.js';
 import {
   planSubmissionSchema,
+  retryScheduleSuggestionSchema,
   type PipelineState,
+  type RetryScheduleSuggestion,
   type ScheduledTask,
   type ScheduleRunLog,
   type ScheduleTrigger,
@@ -56,6 +59,7 @@ const PROJECT_ROUTES = 'test-scheduler-routes';
 const PROJECT_LOOP_BODY = 'test-scheduler-loop-body';
 const PROJECT_HISTORY = 'test-scheduler-history';
 const PROJECT_HISTORY_CLAMP = 'test-scheduler-history-clamp';
+const PROJECT_RETRY_SUGGESTION = 'test-scheduler-retry-suggestion';
 const ALL_PROJECT_IDS = [
   PROJECT_UNIT,
   PROJECT_INTEGRATION,
@@ -63,7 +67,16 @@ const ALL_PROJECT_IDS = [
   PROJECT_LOOP_BODY,
   PROJECT_HISTORY,
   PROJECT_HISTORY_CLAMP,
+  PROJECT_RETRY_SUGGESTION,
 ];
+
+// A real browser fetch() (frontend/src/api/client.ts) always sends
+// `Content-Type: application/json` on a non-GET/HEAD call, and — since the
+// fix for the empty-JSON-body bug — always pairs it with a body, defaulting
+// to '{}' when the call site has none of its own. dismissRetrySuggestion()
+// hits this route, which reads only `request.params` (never `request.body`),
+// so this is the exact shape worth asserting reachable.
+const BROWSER_LIKE_EMPTY_JSON = { headers: { 'content-type': 'application/json' }, payload: '{}' };
 
 function fakeState(overrides: Partial<PipelineState> = {}): PipelineState {
   return {
@@ -764,6 +777,99 @@ describe('Task Scheduler: orchestrator/scheduler.ts', () => {
         expect(await listIdeationEntries(PROJECT_LOOP_BODY)).toEqual([]);
         expect(await getScheduledTask(PROJECT_LOOP_BODY)).toBeUndefined();
       });
+    });
+  });
+
+  /**
+   * `POST /:id/schedule/retry-suggestion/dismiss` had no dedicated test at
+   * all before this loop (`acceptRetrySuggestion`'s sibling `.../accept`
+   * route is likewise untested here) — this fills that gap and, per the
+   * client-side empty-JSON-body fix, also locks in the request shape the
+   * fixed frontend client actually sends. The route only reads
+   * `request.params` (via `clearRetryScheduleSuggestion`), so an empty-object
+   * body is all that's needed once a pending suggestion exists on disk.
+   */
+  describe('POST /:id/schedule/retry-suggestion/dismiss', () => {
+    let app: FastifyInstance;
+
+    function fakeSuggestion(): RetryScheduleSuggestion {
+      return retryScheduleSuggestionSchema.parse({
+        id: 'retry-suggestion-fixture',
+        loopId: 'loop-0001',
+        stage: 'PLANNING',
+        createdAt: new Date().toISOString(),
+        trigger: { type: 'next_5h_reset' },
+        window: 'five_hour',
+        utilizationPct: 97,
+        resetsAt: new Date(Date.now() + 3600_000).toISOString(),
+        reason: 'PLANNING failed without producing its artifact, and usage is high.',
+      });
+    }
+
+    async function writeSuggestionFixture(projectId: string): Promise<void> {
+      await fs.mkdir(paths.scheduleDir(projectId), { recursive: true });
+      await fs.writeFile(
+        paths.retryScheduleSuggestionPath(projectId),
+        JSON.stringify(fakeSuggestion(), null, 2),
+        'utf8',
+      );
+    }
+
+    beforeAll(async () => {
+      app = await buildServer();
+      await app.ready();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/projects',
+        payload: { name: 'Test Scheduler Retry Suggestion', description: 'Retry-suggestion dismiss fixture.' },
+      });
+      expect(res.statusCode).toBe(201);
+    });
+
+    afterAll(async () => {
+      await app.close();
+    });
+
+    it('404s when there is no pending suggestion to dismiss', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${PROJECT_RETRY_SUGGESTION}/schedule/retry-suggestion/dismiss`,
+      });
+      expect(res.statusCode).toBe(404);
+    });
+
+    it('200s and clears the suggestion once one is pending', async () => {
+      await writeSuggestionFixture(PROJECT_RETRY_SUGGESTION);
+      expect(await getRetryScheduleSuggestion(PROJECT_RETRY_SUGGESTION)).toBeDefined();
+
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${PROJECT_RETRY_SUGGESTION}/schedule/retry-suggestion/dismiss`,
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().id).toBe('retry-suggestion-fixture');
+
+      expect(await getRetryScheduleSuggestion(PROJECT_RETRY_SUGGESTION)).toBeUndefined();
+    });
+
+    // Regression coverage for the bug fixed in frontend/src/api/client.ts:
+    // dismissRetrySuggestion() used to send `Content-Type: application/json`
+    // with no body at all, which Fastify rejects at the body-parser layer
+    // before this route ever runs. Asserts the same 200 success status the
+    // header-less test above already asserts, under the real client's
+    // current request shape (content-type header + a default '{}' body).
+    it('200s under the browser client shape: content-type: application/json + an empty-object body', async () => {
+      await writeSuggestionFixture(PROJECT_RETRY_SUGGESTION);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${PROJECT_RETRY_SUGGESTION}/schedule/retry-suggestion/dismiss`,
+        ...BROWSER_LIKE_EMPTY_JSON,
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().id).toBe('retry-suggestion-fixture');
+
+      expect(await getRetryScheduleSuggestion(PROJECT_RETRY_SUGGESTION)).toBeUndefined();
     });
   });
 

@@ -1,9 +1,12 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
+import simpleGit from 'simple-git';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { buildServer } from '../src/api/server.js';
 import * as paths from '../src/projects/paths.js';
 import { BugHuntAlreadyRunningError, registerBugHuntGenerator } from '../src/watcher/bugHuntGenerator.js';
+import { registerSuggestionGenerator, type SuggestionGenerator } from '../src/watcher/suggestionGenerator.js';
 
 // Route-level coverage for api/routes/ideation.ts's new bug-report/Bug-Hunt
 // endpoints, driven through buildServer()/app.inject (see remoteRoutes.
@@ -13,6 +16,25 @@ import { BugHuntAlreadyRunningError, registerBugHuntGenerator } from '../src/wat
 // 503/202/409/404 branching, with a stub generator standing in.
 
 const PROJECT_ID = 'test-ideation-routes-app';
+
+// A real browser fetch() (frontend/src/api/client.ts) always sends
+// `Content-Type: application/json` on a non-GET/HEAD call, and — since the
+// fix for the empty-JSON-body bug — always pairs it with a body, defaulting
+// to '{}' when the call site has none of its own. None of bug-hunt/scan/
+// delete-entry read `request.body`, so an empty object is the exact shape
+// worth asserting: it proves the route is reachable under the real client's
+// request shape, not just under app.inject()'s header-less default (which
+// takes a different, non-representative Fastify body-parsing path).
+const BROWSER_LIKE_EMPTY_JSON = { headers: { 'content-type': 'application/json' }, payload: '{}' };
+
+async function commitFileInCode(projectId: string, fileName: string, content: string, message: string): Promise<string> {
+  const codeDir = paths.codeDir(projectId);
+  await fs.writeFile(path.join(codeDir, fileName), content, 'utf8');
+  const git = simpleGit(codeDir);
+  await git.add(fileName);
+  await git.commit(message);
+  return (await git.revparse(['HEAD'])).trim();
+}
 
 describe('ideation routes: api/routes/ideation.ts bug-report / Bug Hunt endpoints', () => {
   let app: FastifyInstance;
@@ -37,6 +59,7 @@ describe('ideation routes: api/routes/ideation.ts bug-report / Bug Hunt endpoint
   afterEach(() => {
     // Every test that registers a generator must not leak it into the next one.
     registerBugHuntGenerator(undefined as any);
+    registerSuggestionGenerator(undefined as unknown as SuggestionGenerator);
   });
 
   describe('POST /:id/ideation/bugs', () => {
@@ -116,6 +139,82 @@ describe('ideation routes: api/routes/ideation.ts bug-report / Bug Hunt endpoint
       const res = await app.inject({ method: 'POST', url: `/api/projects/${PROJECT_ID}/ideation/bug-hunt` });
       expect(res.statusCode).toBe(409);
     });
+
+    // Regression coverage for the bug fixed in frontend/src/api/client.ts:
+    // startBugHunt() used to send `Content-Type: application/json` with no
+    // body at all, which Fastify rejects at the body-parser layer before this
+    // route (which reads only `request.params`, never `request.body`) ever
+    // runs. The header-less app.inject() calls above never exercised that
+    // path. This asserts the route is reachable under the real client's
+    // current request shape (content-type header + a default '{}' body).
+    it('202s under the browser client shape: content-type: application/json + an empty-object body', async () => {
+      let started = false;
+      let resolveRun!: () => void;
+      const runPromise = new Promise<void>((resolve) => {
+        resolveRun = resolve;
+      });
+      registerBugHuntGenerator({
+        run: (_projectId: string) => {
+          started = true;
+          return runPromise;
+        },
+      });
+
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${PROJECT_ID}/ideation/bug-hunt`,
+        ...BROWSER_LIKE_EMPTY_JSON,
+      });
+      expect(res.statusCode).toBe(202);
+      expect(res.json()).toEqual({ started: true });
+      expect(started).toBe(true);
+
+      resolveRun();
+    });
+
+    // THE literal original failure, pinned as a regression guard: a
+    // content-type of application/json declared over a truly empty body (no
+    // payload at all) is exactly the shape the old, unfixed client sent, and
+    // Fastify 5 rejects it with FST_ERR_CTP_EMPTY_JSON_BODY before any route
+    // handler runs. If the client's default-body behavior (buildFetchInit in
+    // frontend/src/api/client.ts) is ever removed, this is what breaks again.
+    it('400s FST_ERR_CTP_EMPTY_JSON_BODY when content-type is set but no body is sent at all (the original bug)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${PROJECT_ID}/ideation/bug-hunt`,
+        headers: { 'content-type': 'application/json' },
+        // No `payload` at all — this is the pre-fix client's exact shape.
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().message).toContain("Body cannot be empty when content-type is set to 'application/json'");
+    });
+  });
+
+  describe('POST /:id/ideation/scan', () => {
+    it('202s under the browser client shape: content-type: application/json + an empty-object body', async () => {
+      await commitFileInCode(PROJECT_ID, 'scan-fixture.txt', 'content\n', 'chore: scan fixture commit');
+
+      let called = false;
+      registerSuggestionGenerator({
+        run: async (_projectId: string) => {
+          called = true;
+          return { scanned: true, suggestions: 0 };
+        },
+      } as unknown as SuggestionGenerator);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${PROJECT_ID}/ideation/scan`,
+        ...BROWSER_LIKE_EMPTY_JSON,
+      });
+      expect(res.statusCode).toBe(202);
+      expect(res.json()).toMatchObject({ started: true });
+
+      // The generator runs fire-and-forget in the background; give it a
+      // bounded window to be invoked before asserting on it.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(called).toBe(true);
+    });
   });
 
   describe('GET /:id/ideation/bug-hunt/last', () => {
@@ -186,6 +285,27 @@ describe('ideation routes: api/routes/ideation.ts bug-report / Bug Hunt endpoint
       const deleteRes = await app.inject({
         method: 'DELETE',
         url: `/api/projects/${PROJECT_ID}/ideation/${entryId}`,
+      });
+      expect(deleteRes.statusCode).toBe(204);
+    });
+
+    // Regression coverage: deleteIdeationEntry() only reads request.params,
+    // but the old client shape (content-type declared, no body) still 400'd
+    // at Fastify's body parser before this route ever ran. DELETE with the
+    // real browser client's current shape must reach the handler and 204.
+    it('204s under the browser client shape: content-type: application/json + an empty-object body', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${PROJECT_ID}/ideation`,
+        payload: { title: 'Delete via the browser client shape', body: 'Body text for the shape test.' },
+      });
+      expect(created.statusCode).toBe(201);
+      const entryId = created.json().id as string;
+
+      const deleteRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/projects/${PROJECT_ID}/ideation/${entryId}`,
+        ...BROWSER_LIKE_EMPTY_JSON,
       });
       expect(deleteRes.statusCode).toBe(204);
     });

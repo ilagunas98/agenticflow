@@ -6,15 +6,42 @@
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '';
 const AUTH_TOKEN = import.meta.env.VITE_API_AUTH_TOKEN as string | undefined;
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE_URL}${path}`, {
+/**
+ * Shared by `request`/`requestRemote`/`requestUpdate`: merges headers
+ * (`Content-Type`, an optional bearer token, then any caller-supplied headers
+ * spread last so they can override) and defaults an empty JSON body for
+ * methods that are allowed to carry one.
+ *
+ * This exists because Fastify 5's JSON body parser rejects a request whose
+ * `Content-Type` is declared `application/json` but whose body is empty with
+ * a 400 (`FST_ERR_CTP_EMPTY_JSON_BODY`) *before the route handler ever runs*
+ * — regardless of whether that handler even reads `request.body`. All three
+ * wrappers below unconditionally set that header, so any POST/PUT/DELETE/etc.
+ * call that doesn't supply its own `body` used to 400 in a real browser (six
+ * call sites in this file hit exactly this: `startBugHunt`, `scanRepo`,
+ * `deleteIdeationEntry`, `adoptRemote`, `deleteRemote`,
+ * `dismissRetrySuggestion`). `fetch` itself throws if a body is set on a
+ * GET/HEAD request (an omitted `method` defaults to GET, matching the rest of
+ * this file's `init?.method ?? 'GET'` convention), so those two are left
+ * alone; every other method defaults to `'{}'` — but only when the caller
+ * hasn't already supplied a `body`, which always wins.
+ */
+function buildFetchInit(init?: RequestInit): RequestInit {
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const canHaveBody = method !== 'GET' && method !== 'HEAD';
+  return {
     ...init,
     headers: {
       'Content-Type': 'application/json',
       ...(AUTH_TOKEN ? { Authorization: `Bearer ${AUTH_TOKEN}` } : {}),
       ...init?.headers,
     },
-  });
+    body: init?.body ?? (canHaveBody ? '{}' : undefined),
+  };
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE_URL}${path}`, buildFetchInit(init));
   if (!res.ok) {
     // Prefer the server's own sentence over a status-code blob. Several
     // refusals here are ones the operator has to act on rather than retry —
@@ -112,14 +139,7 @@ export class RemoteApiError extends Error {
  * a real `non-fast-forward` failure.
  */
 async function requestRemote<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(AUTH_TOKEN ? { Authorization: `Bearer ${AUTH_TOKEN}` } : {}),
-      ...init?.headers,
-    },
-  });
+  const res = await fetch(`${BASE_URL}${path}`, buildFetchInit(init));
   const contentType = res.headers.get('content-type') ?? '';
   const isJson = contentType.includes('application/json');
   if (!res.ok) {
@@ -292,14 +312,7 @@ export class UpdateApiError extends Error {
 }
 
 async function requestUpdate<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(AUTH_TOKEN ? { Authorization: `Bearer ${AUTH_TOKEN}` } : {}),
-      ...init?.headers,
-    },
-  });
+  const res = await fetch(`${BASE_URL}${path}`, buildFetchInit(init));
   const contentType = res.headers.get('content-type') ?? '';
   const isJson = contentType.includes('application/json');
   if (!res.ok) {
@@ -981,10 +994,14 @@ export const api = {
   /**
    * `DELETE /:id/schedule` — 404s when there is no pending task.
    *
-   * Sends an empty JSON object rather than no body at all: `request()` always
-   * sets `Content-Type: application/json`, and Fastify rejects a declared JSON
-   * body that is empty with a 400 before the route ever runs. Same reason
-   * `deleteProject` and `pruneRetention` above always send one.
+   * The explicit `body: JSON.stringify({})` here is now redundant but
+   * harmless (kept for clarity/defensiveness): `request()` → `buildFetchInit`
+   * defaults an empty JSON body automatically for any non-GET/HEAD call that
+   * doesn't supply one, for the reason documented on `buildFetchInit` near
+   * the top of this file. Same applies to `deleteProject` and
+   * `pruneRetention` above, which send their own bodies for other reasons
+   * (`deleteProject` needs `confirmName`; `pruneRetention` needs `keepLoops`
+   * when supplied) and would now get the same default if they didn't.
    */
   cancelSchedule: (id: string) =>
     request<ScheduledTask>(`/api/projects/${id}/schedule`, {

@@ -78,6 +78,20 @@ describe('Autonomous Mode API: PUT /:id/autonomous, POST /:id/loops, GET /:id/st
     const state = await getAutonomousModeState(PROJECT_WITH_LOOP, loopId);
     expect(state?.enabled).toBe(true);
     expect(state?.updatedBy).toBe('human');
+
+    // `startLoop` fires `scheduleAutoAdvance` fire-and-forget (orchestrator.ts),
+    // and an autonomous loop bypasses the normal `autoAdvancePolicy.enabled`
+    // gate (this test never calls `configureAutoAdvance`) via the
+    // `autonomousBypass` check — so PLANNING actually starts in the
+    // background here even though this suite otherwise runs the deterministic
+    // manual-start path. Without waiting, the next test's `GET /:id/state`
+    // can read `pipeline/state.json`/`history.jsonl` mid-write (the same
+    // non-atomic-write race documented elsewhere in this suite) and 500 on a
+    // truncated JSON parse. Sibling autonomous/auto-advance integration tests
+    // (autoAdvance.integration.test.ts, autonomousOrchestration.integration.
+    // test.ts) all wait ~150ms after triggering this same fire-and-forget
+    // path before asserting; this test needs the same guard.
+    await new Promise((r) => setTimeout(r, 150));
   });
 
   it('GET /:id/state reports the loop-scoped autonomous flag', async () => {

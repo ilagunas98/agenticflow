@@ -16,19 +16,42 @@ import * as paths from '../src/projects/paths.js';
 const PROJECT_MAIN = 'test-remote-routes-main';
 const PROJECT_NO_REMOTE = 'test-remote-routes-none';
 const PROJECT_ADOPT = 'test-remote-routes-adopt';
+const PROJECT_ADOPT_BROWSER_SHAPE = 'test-remote-routes-adopt-browser-shape';
+const PROJECT_DELETE_BROWSER_SHAPE = 'test-remote-routes-delete-browser-shape';
 const PROJECT_REATTACH = 'test-remote-routes-reattach';
 const PROJECT_NOOP = 'test-remote-routes-noop';
 const UNKNOWN_PROJECT_ID = 'test-remote-routes-does-not-exist';
-const ALL_PROJECT_IDS = [PROJECT_MAIN, PROJECT_NO_REMOTE, PROJECT_ADOPT, PROJECT_REATTACH, PROJECT_NOOP];
+const ALL_PROJECT_IDS = [
+  PROJECT_MAIN,
+  PROJECT_NO_REMOTE,
+  PROJECT_ADOPT,
+  PROJECT_ADOPT_BROWSER_SHAPE,
+  PROJECT_DELETE_BROWSER_SHAPE,
+  PROJECT_REATTACH,
+  PROJECT_NOOP,
+];
 
 const BARES_ROOT = path.resolve(process.cwd(), 'test', '.tmp-data', 'remoteRoutes-bares');
 const BARE_MAIN = path.join(BARES_ROOT, 'bare-main');
 const ADOPT_SCRATCH = path.join(BARES_ROOT, 'adopt-scratch');
 const BARE_ADOPT = path.join(BARES_ROOT, 'bare-adopt');
+const ADOPT_BROWSER_SHAPE_SCRATCH = path.join(BARES_ROOT, 'adopt-browser-shape-scratch');
+const BARE_ADOPT_BROWSER_SHAPE = path.join(BARES_ROOT, 'bare-adopt-browser-shape');
 const BARE_REATTACH = path.join(BARES_ROOT, 'bare-reattach');
 const BARE_NOOP = path.join(BARES_ROOT, 'bare-noop');
 
 const TOKEN_ENV_VAR = 'REMOTE_ROUTES_TEST_TOKEN';
+
+// A real browser fetch() (frontend/src/api/client.ts) always sends
+// `Content-Type: application/json` on a non-GET/HEAD call, and — since the
+// fix for the empty-JSON-body bug — always pairs it with a body, defaulting
+// to '{}' when the call site has none of its own. Neither adoptRemote's nor
+// deleteRemote's route handler reads `request.body` (both only use
+// `request.params`), so this is the exact shape worth asserting reachable:
+// it proves the route survives Fastify's body-parsing under the real
+// client's request shape, not just under app.inject()'s header-less default
+// (which takes a different, non-representative body-parsing path).
+const BROWSER_LIKE_EMPTY_JSON = { headers: { 'content-type': 'application/json' }, payload: '{}' };
 
 async function createProjectViaApi(app: FastifyInstance, id: string, name: string): Promise<void> {
   const res = await app.inject({ method: 'POST', url: '/api/projects', payload: { name, description: 'fixture' } });
@@ -75,6 +98,8 @@ describe('remote routes: api/routes/remote.ts', () => {
     await createProjectViaApi(app, PROJECT_MAIN, 'Test Remote Routes Main');
     await createProjectViaApi(app, PROJECT_NO_REMOTE, 'Test Remote Routes None');
     await createProjectViaApi(app, PROJECT_ADOPT, 'Test Remote Routes Adopt');
+    await createProjectViaApi(app, PROJECT_ADOPT_BROWSER_SHAPE, 'Test Remote Routes Adopt Browser Shape');
+    await createProjectViaApi(app, PROJECT_DELETE_BROWSER_SHAPE, 'Test Remote Routes Delete Browser Shape');
     await createProjectViaApi(app, PROJECT_REATTACH, 'Test Remote Routes Reattach');
     await createProjectViaApi(app, PROJECT_NOOP, 'Test Remote Routes Noop');
   });
@@ -291,6 +316,56 @@ describe('remote routes: api/routes/remote.ts', () => {
     expect((await codeGit.branch()).current).toBe(scratchBranch);
   });
 
+  // Regression coverage for the bug fixed in frontend/src/api/client.ts:
+  // adoptRemote() used to send `Content-Type: application/json` with no body
+  // at all, which Fastify rejects at the body-parser layer before this route
+  // (which reads only `request.params`, never `request.body`) ever runs. The
+  // header-less app.inject() call above never exercised that path. This
+  // asserts the route is reachable under the real client's current request
+  // shape (content-type header + a default '{}' body), asserting the same
+  // 200 success status as the header-less adopt test above.
+  it('POST /remote/adopt 200s under the browser client shape: content-type: application/json + an empty-object body', async () => {
+    await fs.mkdir(ADOPT_BROWSER_SHAPE_SCRATCH, { recursive: true });
+    const scratchGit = simpleGit(ADOPT_BROWSER_SHAPE_SCRATCH);
+    await scratchGit.init();
+    await scratchGit.addConfig('user.name', 'Test User');
+    await scratchGit.addConfig('user.email', 'test@example.com');
+    await fs.writeFile(path.join(ADOPT_BROWSER_SHAPE_SCRATCH, 'seed.txt'), 'seeded content\n', 'utf8');
+    await scratchGit.add('seed.txt');
+    await scratchGit.commit('seed commit');
+    const scratchBranch = (await scratchGit.branch()).current;
+
+    await simpleGit().clone(ADOPT_BROWSER_SHAPE_SCRATCH, BARE_ADOPT_BROWSER_SHAPE, ['--bare']);
+
+    const put = await app.inject({
+      method: 'PUT',
+      url: `/api/projects/${PROJECT_ADOPT_BROWSER_SHAPE}/remote`,
+      payload: { url: BARE_ADOPT_BROWSER_SHAPE, branch: scratchBranch },
+    });
+    expect(put.statusCode).toBe(200);
+
+    const adopt = await app.inject({
+      method: 'POST',
+      url: `/api/projects/${PROJECT_ADOPT_BROWSER_SHAPE}/remote/adopt`,
+      ...BROWSER_LIKE_EMPTY_JSON,
+    });
+    expect(adopt.statusCode).toBe(200);
+    expect(adopt.json().configured).toBe(true);
+  });
+
+  // Regression coverage for the same bug on deleteRemote(): the route reads
+  // only `request.params`, so it never needed the old client's body — but
+  // Fastify's body parser rejected the declared-but-empty content-type before
+  // the route ever ran. Asserts the same 204 the header-less DELETE calls
+  // elsewhere in this file already assert.
+  it('DELETE /remote 204s under the browser client shape: content-type: application/json + an empty-object body', async () => {
+    const del = await app.inject({
+      method: 'DELETE',
+      url: `/api/projects/${PROJECT_DELETE_BROWSER_SHAPE}/remote`,
+      ...BROWSER_LIKE_EMPTY_JSON,
+    });
+    expect(del.statusCode).toBe(204);
+  });
 
   it('re-attaching the same target keeps lastPush; renaming the remote leaves no stale entry behind', async () => {
     await commitFileInCode(PROJECT_REATTACH, 'a.txt', 'hello\n', 'initial commit');
