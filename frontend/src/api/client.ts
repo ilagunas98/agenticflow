@@ -571,6 +571,7 @@ export interface ImplementationCompletion {
   filesTouched: string[];
   /** Questions a human reviewer should weigh in on before this implementation is approved. Same shape as PlanArtifact's. */
   openQuestions: Array<{ question: string; options: string[] }>;
+  agentInvocationsSummary?: { count: number; subagents: string[] };
 }
 
 /**

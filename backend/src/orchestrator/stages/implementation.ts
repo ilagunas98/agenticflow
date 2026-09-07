@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { extractAgentInvocations } from '../../claude/agentInvocations.js';
+import { extractAgentInvocations, summarizeAgentInvocations } from '../../claude/agentInvocations.js';
 import { computeAgentTeamUtilization } from '../../claude/agentTeamUtilization.js';
 import { claudeClient, StageSubmissionMissingError, type ClaudeClient } from '../../claude/client.js';
 import { assembleImplementationContext } from '../../claude/contextAssembly.js';
@@ -162,6 +162,27 @@ export class ImplementationStageHandler implements StageHandler {
         result.costUsd,
         result.tokens,
         detectRateLimitHint(result.messages),
+      );
+    }
+
+    // Enriches the completion.json the model's own tool call just wrote with a
+    // computed summary of its delegation activity. Best-effort by design: this
+    // runs after the stage is already known to have succeeded (and been billed),
+    // so a read/parse/write failure here must never turn that success into a
+    // failure — it's only logged.
+    try {
+      const agentInvocationsSummary = summarizeAgentInvocations(agentInvocations);
+      const completionPath = paths.implementationCompletionPath(ctx.projectId, ctx.loopId);
+      const existing = JSON.parse(await fs.readFile(completionPath, 'utf8')) as Record<string, unknown>;
+      await fs.writeFile(
+        completionPath,
+        JSON.stringify({ ...existing, agentInvocationsSummary }, null, 2),
+        'utf8',
+      );
+    } catch (summaryError) {
+      logger.warn(
+        { projectId: ctx.projectId, loopId: ctx.loopId, err: summaryError },
+        'failed to enrich implementation completion.json with agent invocations summary; continuing without it',
       );
     }
 

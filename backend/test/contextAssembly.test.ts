@@ -295,4 +295,61 @@ describe('context assembly: claude/contextAssembly.ts', () => {
       await fs.rm(paths.spendJsonPath(PROJECT_ID), { force: true });
     });
   });
+
+  describe('agent delegations summary (agentInvocationsSummary)', () => {
+    afterAll(async () => {
+      await fs.rm(paths.implementationCompletionPath(PROJECT_ID, LOOP), { force: true });
+    });
+
+    it('adds an "Agent delegations" line when the summary is present with count > 0', async () => {
+      await writeLoopFile(
+        PROJECT_ID,
+        'implementation/completion.json',
+        JSON.stringify({
+          summary: 'Added the widget module.',
+          knownIssues: [],
+          filesTouched: [],
+          agentInvocationsSummary: { count: 2, subagents: ['test-writer', 'code-reviewer'] },
+        }),
+      );
+
+      const { userPrompt } = await assembleBugfixContext(project, LOOP);
+      expect(userPrompt).toContain('**Agent delegations:**');
+      expect(userPrompt).toContain('2 invocation(s)');
+      expect(userPrompt).toContain('test-writer, code-reviewer');
+    });
+
+    it('omits the line entirely when agentInvocationsSummary is absent', async () => {
+      await writeLoopFile(
+        PROJECT_ID,
+        'implementation/completion.json',
+        JSON.stringify({
+          summary: 'Added the widget module.',
+          knownIssues: [],
+          filesTouched: [],
+        }),
+      );
+
+      const { userPrompt } = await assembleBugfixContext(project, LOOP);
+      expect(userPrompt).toContain('## What the Implementation stage reported');
+      expect(userPrompt).not.toContain('Agent delegations');
+    });
+
+    it('omits the line when agentInvocationsSummary.count is 0, so it never shows a zero', async () => {
+      await writeLoopFile(
+        PROJECT_ID,
+        'implementation/completion.json',
+        JSON.stringify({
+          summary: 'Added the widget module.',
+          knownIssues: [],
+          filesTouched: [],
+          agentInvocationsSummary: { count: 0, subagents: [] },
+        }),
+      );
+
+      const { userPrompt } = await assembleBugfixContext(project, LOOP);
+      expect(userPrompt).toContain('## What the Implementation stage reported');
+      expect(userPrompt).not.toContain('Agent delegations');
+    });
+  });
 });
