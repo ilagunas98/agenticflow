@@ -143,4 +143,81 @@ describe('ideation routes: api/routes/ideation.ts bug-report / Bug Hunt endpoint
       expect(res.json()).toMatchObject({ bugsFound: 2, headSha: 'deadbeef' });
     });
   });
+
+  // Regression coverage for the `archived` status transition, which has
+  // existed in schemas.ts/ideationStore.ts/this route since it was
+  // introduced but never had a dedicated test. Also guards the pre-existing
+  // `consumed` behavior (PUT/DELETE both 409) so a future change can't
+  // accidentally widen the check to also allow `archived`.
+  describe('PUT/DELETE /:id/ideation/:entryId: archived status transition', () => {
+    it('PUT {status:"archived"} archives a pending entry, PUT {status:"pending"} restores it, and DELETE then succeeds', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${PROJECT_ID}/ideation`,
+        payload: { title: 'Archive this entry via the route', body: 'Body text for the archive-cycle test.' },
+      });
+      expect(created.statusCode).toBe(201);
+      const entryId = created.json().id as string;
+
+      const archiveRes = await app.inject({
+        method: 'PUT',
+        url: `/api/projects/${PROJECT_ID}/ideation/${entryId}`,
+        payload: { status: 'archived' },
+      });
+      expect(archiveRes.statusCode).toBe(200);
+      expect(archiveRes.json().status).toBe('archived');
+
+      const restoreRes = await app.inject({
+        method: 'PUT',
+        url: `/api/projects/${PROJECT_ID}/ideation/${entryId}`,
+        payload: { status: 'pending' },
+      });
+      expect(restoreRes.statusCode).toBe(200);
+      expect(restoreRes.json().status).toBe('pending');
+
+      const archiveAgainRes = await app.inject({
+        method: 'PUT',
+        url: `/api/projects/${PROJECT_ID}/ideation/${entryId}`,
+        payload: { status: 'archived' },
+      });
+      expect(archiveAgainRes.statusCode).toBe(200);
+      expect(archiveAgainRes.json().status).toBe('archived');
+
+      const deleteRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/projects/${PROJECT_ID}/ideation/${entryId}`,
+      });
+      expect(deleteRes.statusCode).toBe(204);
+    });
+
+    it('PUT and DELETE still 409 against a consumed entry', async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${PROJECT_ID}/ideation`,
+        payload: { title: 'Consume this entry via startLoop', body: 'Body text for the consumed-entry test.' },
+      });
+      expect(created.statusCode).toBe(201);
+      const entryId = created.json().id as string;
+
+      const startedLoop = await app.inject({
+        method: 'POST',
+        url: `/api/projects/${PROJECT_ID}/loops`,
+        payload: { ideationEntryId: entryId },
+      });
+      expect(startedLoop.statusCode).toBe(201);
+
+      const putRes = await app.inject({
+        method: 'PUT',
+        url: `/api/projects/${PROJECT_ID}/ideation/${entryId}`,
+        payload: { status: 'archived' },
+      });
+      expect(putRes.statusCode).toBe(409);
+
+      const deleteRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/projects/${PROJECT_ID}/ideation/${entryId}`,
+      });
+      expect(deleteRes.statusCode).toBe(409);
+    });
+  });
 });

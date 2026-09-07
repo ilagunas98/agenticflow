@@ -4,6 +4,7 @@ import {
   createIdeationEntry,
   getIdeationEntry,
   listIdeationEntries,
+  updateIdeationEntry,
 } from '../src/projects/ideationStore.js';
 import * as paths from '../src/projects/paths.js';
 import { createProject } from '../src/projects/projectStore.js';
@@ -117,5 +118,31 @@ describe('ideation store: projects/ideationStore.ts + schemas.ts kind field', ()
     const legacy = entries.find((e) => e.id === 'idea-0099');
     expect(legacy).toBeDefined();
     expect(legacy?.kind).toBe('feature');
+  });
+
+  it('updateIdeationEntry can archive a pending entry, and the frontmatter round-trips via listIdeationEntries', async () => {
+    const entry = await createIdeationEntry(PROJECT_ID, {
+      title: 'Archive-cycle test idea',
+      body: 'This entry will be archived and then restored.',
+    });
+    expect(entry.status).toBe('pending');
+
+    const archived = await updateIdeationEntry(PROJECT_ID, entry.id, { status: 'archived' });
+    expect(archived.status).toBe('archived');
+
+    const afterArchive = await listIdeationEntries(PROJECT_ID);
+    expect(afterArchive.find((e) => e.id === entry.id)?.status).toBe('archived');
+  });
+
+  it('updateIdeationEntry can restore an archived entry back to pending, and the frontmatter round-trips via listIdeationEntries', async () => {
+    const entries = await listIdeationEntries(PROJECT_ID);
+    const archivedEntry = entries.find((e) => e.title === 'Archive-cycle test idea');
+    expect(archivedEntry?.status).toBe('archived');
+
+    const restored = await updateIdeationEntry(PROJECT_ID, archivedEntry!.id, { status: 'pending' });
+    expect(restored.status).toBe('pending');
+
+    const afterRestore = await listIdeationEntries(PROJECT_ID);
+    expect(afterRestore.find((e) => e.id === archivedEntry!.id)?.status).toBe('pending');
   });
 });

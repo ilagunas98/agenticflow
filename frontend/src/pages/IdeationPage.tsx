@@ -231,6 +231,16 @@ function EntryCard({
     onSuccess: invalidate,
   });
 
+  const archive = useMutation({
+    mutationFn: () => api.updateIdeationEntry(projectId, entry.id, { status: 'archived' }),
+    onSuccess: invalidate,
+  });
+
+  const restore = useMutation({
+    mutationFn: () => api.updateIdeationEntry(projectId, entry.id, { status: 'pending' }),
+    onSuccess: invalidate,
+  });
+
   const schedule = toScheduleTrigger(scheduleMode, runAtLocal);
   const scheduleReady = scheduleIsReady(scheduleMode, runAtLocal);
 
@@ -244,7 +254,8 @@ function EntryCard({
   });
 
   const isPending = entry.status === 'pending';
-  const error = save.error ?? remove.error ?? promote.error;
+  const isArchived = entry.status === 'archived';
+  const error = save.error ?? remove.error ?? promote.error ?? archive.error ?? restore.error;
 
   return (
     <div className="card stack" style={{ gap: 'var(--space-3)' }}>
@@ -353,6 +364,26 @@ function EntryCard({
         <div className="row">
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditing(true)}>
             Edit
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={archive.isPending}
+            title="Remove from the pending list without deleting it — for ideas whose work already landed another way"
+            onClick={() => archive.mutate()}
+          >
+            {archive.isPending ? 'Archiving…' : 'Archive'}
+          </button>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={remove.isPending} onClick={() => remove.mutate()}>
+            {remove.isPending ? 'Deleting…' : 'Delete'}
+          </button>
+        </div>
+      )}
+
+      {isArchived && !editing && (
+        <div className="row">
+          <button type="button" className="btn btn-ghost btn-sm" disabled={restore.isPending} onClick={() => restore.mutate()}>
+            {restore.isPending ? 'Restoring…' : 'Restore to pending'}
           </button>
           <button type="button" className="btn btn-ghost btn-sm" disabled={remove.isPending} onClick={() => remove.mutate()}>
             {remove.isPending ? 'Deleting…' : 'Delete'}
