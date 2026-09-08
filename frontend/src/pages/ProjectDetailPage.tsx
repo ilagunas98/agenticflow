@@ -356,6 +356,7 @@ export function ProjectDetailPage() {
   const autoAdvance = stateQuery.data?.autoAdvance ?? false;
   const autonomous = stateQuery.data?.autonomous ?? false;
   const autonomousUpdatedAt = stateQuery.data?.autonomousUpdatedAt;
+  const model = stateQuery.data?.model;
 
   const canStartStage =
     state && CLAUDE_STAGES.includes(state.currentStage) && STARTABLE_STATUSES.has(state.currentStatus);
@@ -438,6 +439,14 @@ export function ProjectDetailPage() {
                   title="This loop's review gates approve themselves automatically unless plan usage is high, and it ends in a pull request."
                 >
                   Autonomous
+                </span>
+              )}
+              {model && model !== 'inherit' && (
+                <span
+                  className="badge badge-cyan"
+                  title="The model picked for this loop's own pipeline stages, fixed for the whole loop."
+                >
+                  Model: {model.charAt(0).toUpperCase() + model.slice(1)}
                 </span>
               )}
               <StatusBadge status={state.currentStatus} />

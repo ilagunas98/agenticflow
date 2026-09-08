@@ -635,3 +635,22 @@ export const autonomousModeStateSchema = z.object({
   updatedBy: z.enum(['human', 'system']),
 });
 export type AutonomousModeState = z.infer<typeof autonomousModeStateSchema>;
+
+// --- Per-loop model picker (orchestrator/loopModel.ts) ---
+// A per-loop choice of Claude model alias, persisted at `loops/<loopId>/model.json`.
+// Loop-scoped by design (sibling to autonomous.json/idea.md/loop.json), so it
+// gets pruned for free when retention.ts removes an old loop directory.
+// 'inherit' means "no explicit model" and is never itself persisted — its
+// absence from the file is the fail-closed default (mirrors Autonomous Mode's
+// "absence of file means disabled" optimization).
+
+export const LOOP_MODEL_ALIASES = ['inherit', 'haiku', 'sonnet', 'opus'] as const;
+export const loopModelAliasSchema = z.enum(LOOP_MODEL_ALIASES);
+export type LoopModelAlias = z.infer<typeof loopModelAliasSchema>;
+
+export const loopModelStateSchema = z.object({
+  model: loopModelAliasSchema,
+  updatedAt: z.string(),
+  updatedBy: z.enum(['human', 'system']),
+});
+export type LoopModelState = z.infer<typeof loopModelStateSchema>;

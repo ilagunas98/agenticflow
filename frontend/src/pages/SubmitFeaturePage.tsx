@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, PipelineApiError, type ProjectSummary, type ScheduleTrigger } from '../api/client';
+import { api, PipelineApiError, type LoopModelAlias, type ProjectSummary, type ScheduleTrigger } from '../api/client';
 import { UsageWarningBanner } from '../components/UsageWarningBanner';
 import {
   ScheduleChoice,
@@ -10,6 +10,7 @@ import {
   scheduleIsReady,
   describeStart,
 } from '../components/ScheduleChoice';
+import { ModelChoice } from '../components/ModelChoice';
 
 function statusLabel(p: ProjectSummary): { text: string; tone: 'ready' | 'busy' | 'attention' } {
   if (p.hasFailed) return { text: 'Needs attention', tone: 'attention' };
@@ -94,6 +95,7 @@ export function SubmitFeaturePage() {
   const [bugDescription, setBugDescription] = useState('');
   const [bugTrigger, setBugTrigger] = useState('');
   const [autonomous, setAutonomous] = useState(false);
+  const [model, setModel] = useState<LoopModelAlias>('inherit');
   const [scheduleMode, setScheduleMode] = useState<ScheduleMode>('now');
   const [runAtLocal, setRunAtLocal] = useState('');
 
@@ -111,7 +113,7 @@ export function SubmitFeaturePage() {
 
   const build = useMutation({
     mutationFn: (opts: { acknowledgeRisks?: boolean; schedule?: ScheduleTrigger } = {}) =>
-      api.startLoop(projectId, { title, ideaMarkdown: body, autonomous }, opts),
+      api.startLoop(projectId, { title, ideaMarkdown: body, autonomous, model }, opts),
     onSuccess: () => {
       invalidate(projectId);
       navigate(`/projects/${projectId}`);
@@ -290,6 +292,7 @@ export function SubmitFeaturePage() {
                     Approves every review gate automatically; only pauses if plan usage is high. Ends in a pull request
                     instead of a review queue. <Link to="/help#autonomous-mode" className="help-link">Learn more →</Link>
                   </p>
+                  <ModelChoice label="Model for this loop" value={model} onChange={setModel} disabled={busy} />
                   <ScheduleChoice
                     label="When to start Planning"
                     mode={scheduleMode}

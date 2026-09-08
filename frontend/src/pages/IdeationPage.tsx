@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type IdeationEntry, type IdeationKind } from '../api/client';
+import { api, type IdeationEntry, type IdeationKind, type LoopModelAlias } from '../api/client';
 import { MarkdownViewer } from '../components/MarkdownViewer';
 import {
   ScheduleChoice,
@@ -10,6 +10,7 @@ import {
   scheduleIsReady,
   describeStart,
 } from '../components/ScheduleChoice';
+import { ModelChoice } from '../components/ModelChoice';
 
 // Mirrors RetentionPanel.tsx/SchedulePanel.tsx's identically-named helper —
 // there's no shared time-formatting util in this codebase yet, so this is a
@@ -210,6 +211,7 @@ function EntryCard({
   const [title, setTitle] = useState(entry.title);
   const [body, setBody] = useState(entry.body);
   const [autonomous, setAutonomous] = useState(false);
+  const [model, setModel] = useState<LoopModelAlias>('inherit');
   const [scheduleMode, setScheduleMode] = useState<ScheduleMode>('now');
   const [runAtLocal, setRunAtLocal] = useState('');
 
@@ -245,7 +247,7 @@ function EntryCard({
   const scheduleReady = scheduleIsReady(scheduleMode, runAtLocal);
 
   const promote = useMutation({
-    mutationFn: () => api.startLoop(projectId, { ideationEntryId: entry.id, autonomous }, { schedule }),
+    mutationFn: () => api.startLoop(projectId, { ideationEntryId: entry.id, autonomous, model }, { schedule }),
     onSuccess: () => {
       invalidate();
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -313,6 +315,7 @@ function EntryCard({
             Approves every review gate automatically; only pauses if plan usage is high. Ends in a pull request
             instead of a review queue. <Link to="/help#autonomous-mode" className="help-link">Learn more →</Link>
           </p>
+          <ModelChoice label="Model for this loop" value={model} onChange={setModel} disabled={promote.isPending} />
           <ScheduleChoice
             label="When to start Planning"
             mode={scheduleMode}

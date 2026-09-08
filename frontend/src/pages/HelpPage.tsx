@@ -17,6 +17,7 @@ const SECTIONS = [
   { id: 'scheduling', label: 'Scheduling a stage' },
   { id: 'usage', label: 'Usage limits and retries' },
   { id: 'autonomous-mode', label: 'Autonomous Mode' },
+  { id: 'model-selection', label: 'Choosing a model' },
   { id: 'workspace', label: 'Where stages can write' },
 ];
 
@@ -1164,6 +1165,36 @@ export function HelpPage() {
                 </tbody>
               </table>
             </div>
+          </section>
+
+          <section className="help-section" id="model-selection">
+            <h2>Choosing a model</h2>
+            <p>
+              Every loop lets you pick which Claude model runs its own pipeline stages — Planning, Agent Design,
+              Implementation and Bug Fix — instead of always taking whatever your Claude CLI session&apos;s own
+              default happens to be. You&apos;ll see the picker (<strong>Default</strong>, <strong>Haiku</strong>,{' '}
+              <strong>Sonnet</strong>, <strong>Opus</strong>) next to the scheduling choice wherever a loop starts:
+              the Submit page&apos;s <strong>Build it now</strong>, and each idea&apos;s <strong>Start loop</strong>{' '}
+              control in the ideation inbox.
+            </p>
+            <p>
+              <strong>Default</strong> leaves the choice alone — whatever your Claude CLI session&apos;s own default
+              model is, exactly as if this picker didn&apos;t exist. Picking Haiku, Sonnet or Opus fixes that model
+              for every stage of the loop you&apos;re about to start.
+            </p>
+            <p>
+              <strong>This choice is fixed for the whole loop.</strong> Unlike Autonomous Mode, there is no later
+              &ldquo;change it&rdquo; control once the loop has started — pick it before you click <strong>Build it
+              now</strong> or <strong>Start loop</strong>, because there&apos;s nowhere to change it afterwards. The
+              project page shows a <strong>Model:</strong> badge alongside Auto-advance and Autonomous whenever the
+              current loop picked something other than Default.
+            </p>
+            <p className="callout-info">
+              This sets the model for the loop&apos;s own pipeline stages only — it is not the same as a model
+              assigned to an individual promoted subagent in that loop&apos;s Agent Design output; a subagent whose
+              own frontmatter says <span className="mono">model: inherit</span> will inherit this loop&apos;s picked
+              model rather than the CLI&apos;s default.
+            </p>
           </section>
 
           <section className="help-section" id="workspace">

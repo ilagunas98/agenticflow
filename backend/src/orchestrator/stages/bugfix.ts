@@ -50,6 +50,7 @@ export class BugfixStageHandler implements StageHandler {
         // the shared cache prefix.
         settingSources: ['project' as const],
         ...writeConfinementOptions(ctx, cwd),
+        ...(ctx.model ? { model: ctx.model } : {}),
         ...resumeOptions(ctx),
       },
       onMessage: streamToEventBus(ctx),

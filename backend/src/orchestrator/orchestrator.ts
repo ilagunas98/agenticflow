@@ -29,6 +29,7 @@ import {
   startLoop as startLoopInner,
   type StartLoopInput as LoopLifecycleStartInput,
 } from './loopLifecycle.js';
+import { getLoopModel } from './loopModel.js';
 import {
   appendHistory,
   loadState,
@@ -82,6 +83,14 @@ export interface StageRunContext {
    * ambiguously across the loops/stages that share the same `cwd`.
    */
   resumeSessionId?: string;
+  /**
+   * The model alias chosen at loop start (orchestrator/loopModel.ts), or
+   * `undefined` when the loop never picked one (or explicitly picked
+   * 'inherit'). Handlers spread this into `Options.model` only when present,
+   * so a loop with no explicit choice passes no `model` field at all — byte-
+   * identical to before this field existed.
+   */
+  model?: string;
 }
 
 export interface StageRunResult {
@@ -398,6 +407,7 @@ export async function startStage(
   }
 
   const rejectionNotes = await readRejectionNotes(projectId, state.currentLoopId, state.currentStage);
+  const model = await getLoopModel(projectId, state.currentLoopId);
 
   const running: PipelineState = {
     ...state,
@@ -444,7 +454,7 @@ export async function startStage(
   await noteStageBaseline(projectId);
   void (async () => {
     try {
-      const result = await handler.run({ projectId, loopId, stage, rejectionNotes, resumeSessionId });
+      const result = await handler.run({ projectId, loopId, stage, rejectionNotes, resumeSessionId, model });
       if (result.costUsd !== undefined) {
         await noteSpend(projectId, loopId, stage, result.costUsd, result.tokens);
       }
