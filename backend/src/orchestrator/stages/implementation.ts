@@ -95,6 +95,7 @@ export class ImplementationStageHandler implements StageHandler {
         // code/.claude/agents/*.md (populated by promotion) — deliberately NOT passing
         // a programmatic `agents` option here.
         ...writeConfinementOptions(ctx, cwd),
+        ...(ctx.model ? { model: ctx.model } : {}),
         ...resumeOptions(ctx),
       },
       onMessage: streamToEventBus(ctx),

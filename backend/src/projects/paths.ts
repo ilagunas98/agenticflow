@@ -86,6 +86,15 @@ export function loopAutonomousPath(projectId: string, loopId: string): string {
   return path.join(loopDir(projectId, loopId), 'autonomous.json');
 }
 
+/**
+ * Per-loop model picker's persistence (orchestrator/loopModel.ts). Loop-scoped
+ * by design — sibling to `autonomous.json`/`idea.md`/`loop.json` — so it is
+ * pruned for free when `retention.ts` removes an old loop directory.
+ */
+export function loopModelPath(projectId: string, loopId: string): string {
+  return path.join(loopDir(projectId, loopId), 'model.json');
+}
+
 export function planDir(projectId: string, loopId: string): string {
   return path.join(loopDir(projectId, loopId), 'plan');
 }

@@ -42,6 +42,7 @@ export class AgentDesignStageHandler implements StageHandler {
         // on which machine the server happens to run on and silently invalidates
         // the shared cache prefix.
         settingSources: ['project' as const],
+        ...(ctx.model ? { model: ctx.model } : {}),
         ...resumeOptions(ctx),
       },
       onMessage: streamToEventBus(ctx),

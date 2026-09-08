@@ -7,12 +7,13 @@ import {
   updateIdeationEntry,
 } from '../projects/ideationStore.js';
 import { getProject, saveProject } from '../projects/projectStore.js';
-import type { IdeationEntry, PipelineState } from '../projects/schemas.js';
+import type { IdeationEntry, LoopModelAlias, PipelineState } from '../projects/schemas.js';
 import { loopDirName } from '../utils/ids.js';
 import { logger } from '../utils/logger.js';
 import { readFrontmatterDoc, writeFrontmatterDoc } from '../utils/markdown.js';
 import { setAutonomousMode } from './autonomousMode.js';
 import { LoopLifecycleError } from './errors.js';
+import { getLoopModelState, setLoopModel } from './loopModel.js';
 import { appendHistory, loadState, readHistory, saveState } from './pipelineStore.js';
 import { ensureCodeLevelWithRemote } from './preLoopSync.js';
 
@@ -29,8 +30,8 @@ export { LoopLifecycleError } from './errors.js';
  * entry backs each loop.
  */
 export type StartLoopInput =
-  | { ideationEntryId: string; autonomous?: boolean }
-  | { title: string; ideaMarkdown: string; autonomous?: boolean };
+  | { ideationEntryId: string; autonomous?: boolean; model?: LoopModelAlias }
+  | { title: string; ideaMarkdown: string; autonomous?: boolean; model?: LoopModelAlias };
 
 /**
  * A project can start a new loop when it has never run one, or when its previous
@@ -102,6 +103,13 @@ export async function startLoop(projectId: string, input: StartLoopInput): Promi
   // need to write a `false` record when `input.autonomous` isn't set.
   if (input.autonomous) {
     await setAutonomousMode(projectId, loopId, true, 'human');
+  }
+
+  // Loop-scoped model choice. Absence of the file already means "inherit" (no
+  // explicit Options.model) via getLoopModel's fail-closed read, so there is
+  // no need to write a record when input.model is unset or explicitly 'inherit'.
+  if (input.model && input.model !== 'inherit') {
+    await setLoopModel(projectId, loopId, input.model, 'human');
   }
 
   const consumedAt = new Date().toISOString();
@@ -210,6 +218,12 @@ export interface LoopSummary {
    * overwritten by the next loop.
    */
   pullRequest?: { url: string; number: number };
+  /**
+   * The model alias chosen at loop start (orchestrator/loopModel.ts), if any.
+   * Absent when the loop never picked one (or picked 'inherit') — best-effort
+   * read in finalizeLoop below, never throws.
+   */
+  model?: string;
 }
 
 /**
@@ -226,6 +240,10 @@ export async function finalizeLoop(projectId: string, loopId: string): Promise<L
   const ideaId = snapshot?.ideaId;
   const ideaTitle = snapshot?.title;
 
+  // Best-effort, like the idea snapshot above — getLoopModelState never
+  // throws, so a missing/unreadable model.json just leaves `model` unset.
+  const modelState = await getLoopModelState(projectId, loopId);
+
   const summary: LoopSummary = {
     loopId,
     ideaId,
@@ -234,6 +252,7 @@ export async function finalizeLoop(projectId: string, loopId: string): Promise<L
     finishedAt: new Date().toISOString(),
     transitions: history.length,
     rejections: history.filter((h) => h.status === 'rejected').length,
+    ...(modelState ? { model: modelState.model } : {}),
   };
 
   await fs.mkdir(paths.loopDir(projectId, loopId), { recursive: true });

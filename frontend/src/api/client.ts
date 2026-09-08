@@ -544,6 +544,10 @@ export interface StateAndHistory {
   /** Present only once a record exists — i.e. the flag was set at least once for this loop. */
   autonomousUpdatedAt?: string;
   autonomousUpdatedBy?: 'human' | 'system';
+  /** Loop-scoped model choice for the current loop's pipeline stages. Defaults to `'inherit'` server-side. */
+  model?: LoopModelAlias;
+  /** Present only once a record exists — i.e. the field was set at least once for this loop. */
+  modelUpdatedAt?: string;
 }
 
 export type IdeationSource = 'human' | 'suggestion' | 'bug_hunt';
@@ -827,6 +831,14 @@ export interface AutonomousModeState {
   updatedBy: 'human' | 'system';
 }
 
+// --- Per-loop model picker — mirrors projects/schemas.ts's
+// LOOP_MODEL_ALIASES/LoopModelAlias exactly. Loop-scoped and fixed for the
+// whole loop: set via `POST /:id/loops`'s `model` field, read back on
+// `GET /:id/state`. There is deliberately no later "change it" control, unlike
+// Autonomous Mode's off-switch — see ModelChoice.tsx.
+export const LOOP_MODEL_ALIASES = ['inherit', 'haiku', 'sonnet', 'opus'] as const;
+export type LoopModelAlias = (typeof LOOP_MODEL_ALIASES)[number];
+
 export const api = {
   health: () => request<{ status: string }>('/health'),
 
@@ -870,8 +882,8 @@ export const api = {
   startLoop: (
     id: string,
     input:
-      | { ideationEntryId: string; autonomous?: boolean }
-      | { title: string; ideaMarkdown: string; autonomous?: boolean },
+      | { ideationEntryId: string; autonomous?: boolean; model?: LoopModelAlias }
+      | { title: string; ideaMarkdown: string; autonomous?: boolean; model?: LoopModelAlias },
     opts: { acknowledgeRisks?: boolean; schedule?: ScheduleTrigger } = {},
   ) =>
     request<PipelineState>(`/api/projects/${id}/loops`, {

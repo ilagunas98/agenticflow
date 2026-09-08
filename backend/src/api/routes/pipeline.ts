@@ -5,6 +5,7 @@ import { readSpendLedger } from '../../claude/spendLedger.js';
 import { readStageTokenEstimates } from '../../claude/tokenEstimates.js';
 import { config } from '../../config.js';
 import { getAutonomousModeState } from '../../orchestrator/autonomousMode.js';
+import { getLoopModelState } from '../../orchestrator/loopModel.js';
 import {
   applyReview,
   completeStageStub,
@@ -19,6 +20,7 @@ import {
 import { LoopLifecycleError } from '../../orchestrator/loopLifecycle.js';
 import { isReviewGate, reviewOutcomeStage, type Stage } from '../../orchestrator/stateMachine.js';
 import {
+  loopModelAliasSchema,
   questionAnswerSchema,
   scheduleTriggerInputSchema,
   stageSchema,
@@ -44,6 +46,10 @@ const startLoopBody = z.union([
     // Loop-scoped opt-in for Autonomous Mode (orchestrator/autonomousMode.ts).
     // Passed straight through to startLoop's LoopLifecycleStartInput.
     autonomous: z.boolean().optional(),
+    // Loop-scoped model picker (orchestrator/loopModel.ts). Passed straight
+    // through to startLoop's LoopLifecycleStartInput. 'inherit' (or omitted)
+    // means no explicit Options.model for any of this loop's stages.
+    model: loopModelAliasSchema.optional(),
   }),
   z.object({
     title: z.string().min(1),
@@ -51,6 +57,7 @@ const startLoopBody = z.union([
     schedule: scheduleTriggerInputSchema.optional(),
     acknowledgeRisks: z.boolean().optional(),
     autonomous: z.boolean().optional(),
+    model: loopModelAliasSchema.optional(),
   }),
 ]);
 
@@ -208,14 +215,16 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
         tokenEstimates: {},
         autoAdvance,
         autonomous: false,
+        model: 'inherit',
       };
     }
-    const [history, resumable, spend, stageEstimates, autonomousState] = await Promise.all([
+    const [history, resumable, spend, stageEstimates, autonomousState, modelState] = await Promise.all([
       readHistory(id),
       getResumableInfo(id),
       readSpendLedger(id),
       readStageTokenEstimates(id, state.currentLoopId),
       state.currentLoopId ? getAutonomousModeState(id, state.currentLoopId) : Promise.resolve(undefined),
+      state.currentLoopId ? getLoopModelState(id, state.currentLoopId) : Promise.resolve(undefined),
     ]);
     const tokenEstimates: Record<string, { estimatedTokens: number; rationale: string }> = {};
     for (const est of stageEstimates) {
@@ -233,6 +242,8 @@ export async function pipelineRoutes(app: FastifyInstance): Promise<void> {
       autoAdvance,
       autonomous: autonomousState?.enabled ?? false,
       ...(autonomousState ? { autonomousUpdatedAt: autonomousState.updatedAt, autonomousUpdatedBy: autonomousState.updatedBy } : {}),
+      model: modelState?.model ?? 'inherit',
+      ...(modelState ? { modelUpdatedAt: modelState.updatedAt } : {}),
     };
   });
 
