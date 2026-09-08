@@ -29,7 +29,7 @@ import {
   startLoop as startLoopInner,
   type StartLoopInput as LoopLifecycleStartInput,
 } from './loopLifecycle.js';
-import { getLoopModel } from './loopModel.js';
+import { resolveAndValidateLoopModel } from './modelValidation.js';
 import {
   appendHistory,
   loadState,
@@ -407,7 +407,12 @@ export async function startStage(
   }
 
   const rejectionNotes = await readRejectionNotes(projectId, state.currentLoopId, state.currentStage);
-  const model = await getLoopModel(projectId, state.currentLoopId);
+  // Placement is load-bearing: this sits after every guard and *before*
+  // saveState(running)/appendHistory/the `stage_started` publish/acquireRunSlot/
+  // noteStageBaseline, so a refusal here is a clean no-op — status stays
+  // `pending`, no history row, no SSE event, no run slot held, no baseline
+  // noted, and above all no spend. Do not move it below saveState().
+  const { model } = await resolveAndValidateLoopModel(projectId, state.currentLoopId);
 
   const running: PipelineState = {
     ...state,

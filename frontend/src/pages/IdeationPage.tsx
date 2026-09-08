@@ -11,6 +11,7 @@ import {
   describeStart,
 } from '../components/ScheduleChoice';
 import { ModelChoice } from '../components/ModelChoice';
+import { useModelCatalog } from '../api/useModelCatalog';
 
 // Mirrors RetentionPanel.tsx/SchedulePanel.tsx's identically-named helper —
 // there's no shared time-formatting util in this codebase yet, so this is a
@@ -214,6 +215,9 @@ function EntryCard({
   const [model, setModel] = useState<LoopModelAlias>('inherit');
   const [scheduleMode, setScheduleMode] = useState<ScheduleMode>('now');
   const [runAtLocal, setRunAtLocal] = useState('');
+  // Called per card, but React Query dedupes on the shared key — one fetch for
+  // the whole inbox, and no polling (see useModelCatalog).
+  const modelCatalog = useModelCatalog();
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['ideation', projectId] });
@@ -315,7 +319,13 @@ function EntryCard({
             Approves every review gate automatically; only pauses if plan usage is high. Ends in a pull request
             instead of a review queue. <Link to="/help#autonomous-mode" className="help-link">Learn more →</Link>
           </p>
-          <ModelChoice label="Model for this loop" value={model} onChange={setModel} disabled={promote.isPending} />
+          <ModelChoice
+            label="Model for this loop"
+            value={model}
+            onChange={setModel}
+            disabled={promote.isPending}
+            catalog={modelCatalog}
+          />
           <ScheduleChoice
             label="When to start Planning"
             mode={scheduleMode}

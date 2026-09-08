@@ -3,6 +3,7 @@ import simpleGit from 'simple-git';
 import { ensureCommitIdentity } from '../git/gitClient.js';
 import { scrubSecrets, validateRemoteUrl } from '../git/remoteClient.js';
 import { slugify } from '../utils/ids.js';
+import { writeFileAtomic } from '../utils/atomicFile.js';
 import { logger } from '../utils/logger.js';
 import * as paths from './paths.js';
 import { type GitRemoteConfig, gitRemoteConfigSchema, type Project, projectSchema } from './schemas.js';
@@ -123,7 +124,19 @@ export async function createProject(input: {
  * refusing is no longer possible.
  */
 export async function deleteProject(projectId: string): Promise<void> {
-  await fs.rm(paths.projectDir(projectId), { recursive: true, force: true });
+  // `maxRetries`/`retryDelay` because a recursive removal races the app's own
+  // fire-and-forget background work: the suggestion scan, the repo-map refresh
+  // and an in-flight push retry all keep writing under this directory after the
+  // 409-while-running guard has let the delete through, and a file created
+  // between rmdir's readdir and its unlink surfaces as ENOTEMPTY. Node retries
+  // exactly that class (EBUSY/EMFILE/ENFILE/ENOTEMPTY/EPERM) with a linear
+  // backoff, which is enough for a background write that is already finishing.
+  await fs.rm(paths.projectDir(projectId), {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 100,
+  });
 }
 
 export async function getProject(projectId: string): Promise<Project> {
@@ -135,7 +148,11 @@ export async function getProject(projectId: string): Promise<Project> {
 }
 
 export async function saveProject(project: Project): Promise<void> {
-  await fs.writeFile(paths.projectJsonPath(project.id), JSON.stringify(project, null, 2), 'utf8');
+  // Atomic (temp + rename): project.json is rewritten by fire-and-forget
+  // background work — auto-push and each of its retry attempts, most of all —
+  // while routes and the GUI read it, and a truncate-then-stream overwrite lets
+  // a reader catch it half-written. See utils/atomicFile.ts.
+  await writeFileAtomic(paths.projectJsonPath(project.id), JSON.stringify(project, null, 2));
 }
 
 // --- Remote config mutators ---

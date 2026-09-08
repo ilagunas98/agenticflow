@@ -8,6 +8,20 @@ import { renderSubagentFile } from '../src/claude/subagentFiles.js';
 import { agentTeamManifestSchema, type GitRemoteConfig } from '../src/projects/schemas.js';
 
 /**
+ * Recursive removal options for this file's setup/teardown.
+ *
+ * These scenarios deliberately drive fire-and-forget background work (auto-push
+ * and its retries, mirror sync, the suggestion scan) that keeps writing under
+ * the directories being removed and that no test awaits to completion. A file
+ * created between rmdir's readdir and its unlink surfaces as ENOTEMPTY and
+ * fails the *suite* while every assertion in it passes — a flake documented
+ * across several loops. Node retries exactly that error class with a linear
+ * backoff, which is all this needs.
+ */
+const RM_RESILIENT = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 } as const;
+
+
+/**
  * Covers the full loop-close sync chain through the real orchestrator, not any
  * one piece of it in isolation:
  *
@@ -102,21 +116,21 @@ async function bareRevParse(bare: string, branch: string): Promise<string> {
 async function seedSharedHistory(): Promise<void> {
   // 1. Seed BARE with one commit via a throwaway clone, *before* it is ever
   //    attached to a project.
-  await fs.rm(BARE, { recursive: true, force: true });
+  await fs.rm(BARE, RM_RESILIENT);
   await fs.mkdir(BARE, { recursive: true });
   await simpleGit(BARE).init(true, ['--initial-branch=main']);
 
   const seedClone = path.join(ROOT, 'seed-clone');
-  await fs.rm(seedClone, { recursive: true, force: true });
+  await fs.rm(seedClone, RM_RESILIENT);
   await simpleGit().clone(BARE, seedClone);
   await simpleGit(seedClone).addConfig('user.email', 'test@example.com');
   await simpleGit(seedClone).addConfig('user.name', 'Test');
   await commitFile(seedClone, 'seed.txt', 'seed\n', 'seed');
   await simpleGit(seedClone).push(['origin', 'main']);
-  await fs.rm(seedClone, { recursive: true, force: true });
+  await fs.rm(seedClone, RM_RESILIENT);
 
   // 2. Clone BARE into MIRROR_REPO so it shares the same root commit.
-  await fs.rm(MIRROR_REPO, { recursive: true, force: true });
+  await fs.rm(MIRROR_REPO, RM_RESILIENT);
   await simpleGit().clone(BARE, MIRROR_REPO);
   await simpleGit(MIRROR_REPO).addConfig('user.email', 'test@example.com');
   await simpleGit(MIRROR_REPO).addConfig('user.name', 'Test');
@@ -337,9 +351,9 @@ describe('push -> mirror -> fetch cycle: remoteSync.ts + mirrorSync.ts + preLoop
 
   beforeAll(async () => {
     for (const id of ALL_PROJECT_IDS) {
-      await fs.rm(paths.projectDir(id), { recursive: true, force: true });
+      await fs.rm(paths.projectDir(id), RM_RESILIENT);
     }
-    await fs.rm(ROOT, { recursive: true, force: true });
+    await fs.rm(ROOT, RM_RESILIENT);
     await fs.mkdir(ROOT, { recursive: true });
 
     app = await buildServer();
@@ -349,9 +363,9 @@ describe('push -> mirror -> fetch cycle: remoteSync.ts + mirrorSync.ts + preLoop
   afterAll(async () => {
     await app.close();
     for (const id of ALL_PROJECT_IDS) {
-      await fs.rm(paths.projectDir(id), { recursive: true, force: true });
+      await fs.rm(paths.projectDir(id), RM_RESILIENT);
     }
-    await fs.rm(ROOT, { recursive: true, force: true });
+    await fs.rm(ROOT, RM_RESILIENT);
   });
 
   beforeEach(async () => {
@@ -463,7 +477,7 @@ describe('push -> mirror -> fetch cycle: remoteSync.ts + mirrorSync.ts + preLoop
       // Delete the shared remote out from under both the push and the mirror
       // fetch that follows it, mid-test — mirrors
       // remoteAutoPush.integration.test.ts's PROJECT_FAIL pattern.
-      await fs.rm(BARE, { recursive: true, force: true });
+      await fs.rm(BARE, RM_RESILIENT);
     });
 
     // Neither fire-and-forget trigger may throw into, or stall, completeStage.

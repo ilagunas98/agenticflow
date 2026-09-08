@@ -11,6 +11,20 @@ import { getProject } from '../src/projects/projectStore.js';
 import { agentTeamManifestSchema, type GitRemoteConfig } from '../src/projects/schemas.js';
 
 /**
+ * Recursive removal options for this file's setup/teardown.
+ *
+ * These scenarios deliberately drive fire-and-forget background work (auto-push
+ * and its retries, mirror sync, the suggestion scan) that keeps writing under
+ * the directories being removed and that no test awaits to completion. A file
+ * created between rmdir's readdir and its unlink surfaces as ENOTEMPTY and
+ * fails the *suite* while every assertion in it passes — a flake documented
+ * across several loops. Node retries exactly that error class with a linear
+ * backoff, which is all this needs.
+ */
+const RM_RESILIENT = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 } as const;
+
+
+/**
  * Drives whole loops via POST /stage/complete-stub (no stage handlers
  * registered in this module — see loopLifecycle.integration.test.ts, whose
  * stub-driving pattern this file follows) and exercises the fire-and-forget
@@ -183,9 +197,9 @@ describe('Auto-push on loop close: orchestrator/remoteSync.ts', () => {
 
   beforeAll(async () => {
     for (const id of ALL_PROJECT_IDS) {
-      await fs.rm(paths.projectDir(id), { recursive: true, force: true });
+      await fs.rm(paths.projectDir(id), RM_RESILIENT);
     }
-    await fs.rm(BARES_ROOT, { recursive: true, force: true });
+    await fs.rm(BARES_ROOT, RM_RESILIENT);
     await fs.mkdir(BARES_ROOT, { recursive: true });
     for (const bare of [BARE_SUCCESS, BARE_OFF, BARE_FAIL]) {
       await fs.mkdir(bare, { recursive: true });
@@ -203,9 +217,9 @@ describe('Auto-push on loop close: orchestrator/remoteSync.ts', () => {
   afterAll(async () => {
     await app.close();
     for (const id of ALL_PROJECT_IDS) {
-      await fs.rm(paths.projectDir(id), { recursive: true, force: true });
+      await fs.rm(paths.projectDir(id), RM_RESILIENT);
     }
-    await fs.rm(BARES_ROOT, { recursive: true, force: true });
+    await fs.rm(BARES_ROOT, RM_RESILIENT);
   });
 
   it('autoPush: true pushes code/ HEAD to the bare repo once the loop closes', async () => {
@@ -259,7 +273,7 @@ describe('Auto-push on loop close: orchestrator/remoteSync.ts', () => {
     const res = await driveLoopToClose(app, PROJECT_FAIL, 'Autopush fail idea', async () => {
       await commitFileInCode(PROJECT_FAIL, 'work.txt', 'work that will fail to push\n', 'feat: work committed before failure');
       // Delete the "remote" out from under the push, mid-test.
-      await fs.rm(BARE_FAIL, { recursive: true, force: true });
+      await fs.rm(BARE_FAIL, RM_RESILIENT);
     });
 
     // The fire-and-forget hook must never throw into, or stall, completeStage.

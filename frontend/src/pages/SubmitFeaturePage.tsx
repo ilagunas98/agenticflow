@@ -11,6 +11,7 @@ import {
   describeStart,
 } from '../components/ScheduleChoice';
 import { ModelChoice } from '../components/ModelChoice';
+import { useModelCatalog } from '../api/useModelCatalog';
 
 function statusLabel(p: ProjectSummary): { text: string; tone: 'ready' | 'busy' | 'attention' } {
   if (p.hasFailed) return { text: 'Needs attention', tone: 'attention' };
@@ -87,6 +88,8 @@ export function SubmitFeaturePage() {
     queryFn: api.listProjects,
     refetchInterval: 5000,
   });
+  // Deliberately unpolled, unlike projectsQuery above — see useModelCatalog.
+  const modelCatalog = useModelCatalog();
 
   const [mode, setMode] = useState<'feature' | 'bug'>('feature');
   const [pickedId, setPickedId] = useState(searchParams.get('project') ?? '');
@@ -292,7 +295,13 @@ export function SubmitFeaturePage() {
                     Approves every review gate automatically; only pauses if plan usage is high. Ends in a pull request
                     instead of a review queue. <Link to="/help#autonomous-mode" className="help-link">Learn more →</Link>
                   </p>
-                  <ModelChoice label="Model for this loop" value={model} onChange={setModel} disabled={busy} />
+                  <ModelChoice
+                    label="Model for this loop"
+                    value={model}
+                    onChange={setModel}
+                    disabled={busy}
+                    catalog={modelCatalog}
+                  />
                   <ScheduleChoice
                     label="When to start Planning"
                     mode={scheduleMode}

@@ -10,6 +10,8 @@ import {
   ReleaseNotesGenerator,
 } from './claude/releaseNotesGenerator.js';
 import { registerRepoMapGenerator, RepoMapGenerator } from './claude/repoMapGenerator.js';
+import { registerModelProbe } from './claude/modelCatalog.js';
+import { ModelProbe } from './claude/modelProbe.js';
 import { registerUsageProbe } from './claude/planUsageService.js';
 import { UsageProbe } from './claude/usageProbe.js';
 import { startScheduler } from './orchestrator/scheduler.js';
@@ -70,6 +72,13 @@ async function main(): Promise<void> {
   // probe's CLI subprocess.
   if (config.usageBannerEnabled) {
     registerUsageProbe(new UsageProbe());
+  }
+
+  // And once more, for the same load-bearing reason: the model catalog probe
+  // exists only here, so no test and no seed script can ever spawn its CLI
+  // subprocess — they always see an unknown catalog, which fails open.
+  if (config.modelCatalogEnabled) {
+    registerModelProbe(new ModelProbe());
   }
 
   configureAutoAdvance({

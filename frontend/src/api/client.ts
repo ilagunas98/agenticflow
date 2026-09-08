@@ -839,6 +839,55 @@ export interface AutonomousModeState {
 export const LOOP_MODEL_ALIASES = ['inherit', 'haiku', 'sonnet', 'opus'] as const;
 export type LoopModelAlias = (typeof LOOP_MODEL_ALIASES)[number];
 
+/**
+ * One selectable model as `GET /api/app/models` reports it — mirrors
+ * `claude/modelCatalog.ts`'s `ModelCatalogRow`. `value` is a literal display
+ * string, not necessarily a bare alias (a real probe reports rows like
+ * `claude-fable-5[1m]`), so never parse it.
+ */
+export interface ModelCatalogRow {
+  value: string;
+  /** Canonical wire id `value` resolves to, when the CLI reports one. */
+  resolvedModel?: string;
+  displayName: string;
+  description: string;
+}
+
+/**
+ * Mirrors `claude/modelCatalog.ts`'s `ModelCatalog`. Like `PlanUsage`, the
+ * route is always 200 and `available: false` is the normal "nothing to show"
+ * answer (probe unregistered, API-key auth, SDK rename, timeout) — every
+ * consumer must fail *open* on it and offer every model, never fail closed.
+ */
+export interface ModelCatalog {
+  enabled: boolean;
+  /** True only when the probe answered with at least one row. */
+  available: boolean;
+  models: ModelCatalogRow[];
+  checkedAt: string;
+  /** Served from a cached result after a failed refresh. */
+  stale?: boolean;
+}
+
+/**
+ * Does `alias` name a model in this catalog? Mirrors the backend predicate in
+ * `claude/modelCatalog.ts`'s `evaluateModelSupport` — case-insensitive against
+ * a row's `value` *or* its `resolvedModel` — so the picker and the server can't
+ * disagree about which aliases are selectable.
+ *
+ * Fail-open: with no catalog, or an unavailable/empty one, every alias is
+ * treated as supported.
+ */
+export function isModelInCatalog(alias: string, catalog?: ModelCatalog): boolean {
+  if (!catalog || !catalog.available || catalog.models.length === 0) return true;
+  const wanted = alias.trim().toLowerCase();
+  return catalog.models.some(
+    (row) =>
+      row.value.toLowerCase() === wanted ||
+      (row.resolvedModel != null && row.resolvedModel.toLowerCase() === wanted),
+  );
+}
+
 export const api = {
   health: () => request<{ status: string }>('/health'),
 
@@ -851,6 +900,13 @@ export const api = {
       body: JSON.stringify({ confirmName }),
     }),
   getPlanUsage: () => request<PlanUsage>('/api/app/usage'),
+  /**
+   * The account's selectable models. Always 200 — a server with no probe
+   * answers `{ available: false, models: [] }`. Treat it as a per-account
+   * fact, not a live signal: cache it hard (staleTime >= 5 min) and never
+   * poll it, since every cold read spawns a CLI subprocess.
+   */
+  getAppModels: () => request<ModelCatalog>('/api/app/models'),
   createProject: (input: {
     name: string;
     description: string;

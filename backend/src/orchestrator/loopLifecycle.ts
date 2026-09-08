@@ -14,6 +14,7 @@ import { readFrontmatterDoc, writeFrontmatterDoc } from '../utils/markdown.js';
 import { setAutonomousMode } from './autonomousMode.js';
 import { LoopLifecycleError } from './errors.js';
 import { getLoopModelState, setLoopModel } from './loopModel.js';
+import { checkModelAvailability } from './modelValidation.js';
 import { appendHistory, loadState, readHistory, saveState } from './pipelineStore.js';
 import { ensureCodeLevelWithRemote } from './preLoopSync.js';
 
@@ -74,6 +75,25 @@ export async function startLoop(projectId: string, input: StartLoopInput): Promi
   // stays `pending`, state.json is untouched, no loop directory exists and no
   // history is appended.
   await ensureCodeLevelWithRemote(projectId);
+
+  // Refuse an unusable model here, for the same reason and at the same point:
+  // loop start is the only place a model is *picked*, so it is the only place
+  // "pick a different one" is actionable — and a block after this point would
+  // strand a half-created idea. Availability only; there is no model.json yet
+  // to be structurally invalid, and an absent or 'inherit' choice is the
+  // ordinary case that must stay a silent no-op. Fail-open otherwise: with no
+  // probe registered the check always passes (see checkModelAvailability).
+  if (input.model && input.model !== 'inherit') {
+    const availability = await checkModelAvailability(input.model);
+    if (!availability.ok) {
+      throw new LoopLifecycleError(
+        `Cannot start a loop on model '${input.model}': this Claude session does not offer it. ` +
+          `Available models: ${availability.alternatives.join(', ')}. Start the loop with a ` +
+          `different model, or leave the model unset to use the session default.`,
+        409,
+      );
+    }
+  }
 
   let entry: IdeationEntry;
   if ('ideationEntryId' in input) {

@@ -77,6 +77,18 @@ const envSchema = z.object({
   // Token estimate (from Planning's stageEstimates) above which a stage counts
   // as "large" enough to apply the elevated (lower) utilization bar.
   USAGE_LARGE_STAGE_ESTIMATE_TOKENS: z.coerce.number().int().positive().default(150000),
+  // --- Model catalog. Asks the CLI which models this account can select, by
+  // the same never-prompted control-request spawn the usage probe uses (zero
+  // model tokens, one process spawn per cache miss). Best-effort and fail-open
+  // throughout: unregistered, disabled, renamed, timed out or empty all mean
+  // "unknown", and callers proceed exactly as they do today.
+  MODEL_CATALOG_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  // The catalog changes only when the account's plan does, so cache it long.
+  MODEL_CATALOG_TTL_MS: z.coerce.number().int().positive().default(1800000),
+  MODEL_PROBE_TIMEOUT_MS: z.coerce.number().int().positive().default(20000),
   // Per-project git remote (GitHub etc.) push/fetch/ls-remote operations. A generous
   // but finite bound — see git/remoteClient.ts's remoteGit() for why this must never
   // be allowed to hang (GIT_TERMINAL_PROMPT=0 alone isn't enough for e.g. a stalled
@@ -224,6 +236,9 @@ export const config = {
   usageHighUtilizationPct: parsed.USAGE_HIGH_UTILIZATION_PCT,
   usageElevatedUtilizationPct: parsed.USAGE_ELEVATED_UTILIZATION_PCT,
   usageLargeStageEstimateTokens: parsed.USAGE_LARGE_STAGE_ESTIMATE_TOKENS,
+  modelCatalogEnabled: parsed.MODEL_CATALOG_ENABLED,
+  modelCatalogTtlMs: parsed.MODEL_CATALOG_TTL_MS,
+  modelProbeTimeoutMs: parsed.MODEL_PROBE_TIMEOUT_MS,
   gitPushTimeoutMs: parsed.GIT_PUSH_TIMEOUT_MS,
   remotePushRetryMaxRetries: parsed.REMOTE_PUSH_RETRY_MAX_RETRIES,
   remotePushRetryBaseDelayMs: parsed.REMOTE_PUSH_RETRY_BASE_DELAY_MS,

@@ -6,6 +6,7 @@ import {
   type PipelineState,
   pipelineStateSchema,
 } from '../projects/schemas.js';
+import { writeFileAtomic } from '../utils/atomicFile.js';
 
 /**
  * Low-level persistence for the two pipeline files: the append-only
@@ -35,7 +36,10 @@ export async function loadState(projectId: string): Promise<PipelineState | null
 }
 
 export async function saveState(state: PipelineState): Promise<void> {
-  await fs.writeFile(paths.stateJsonPath(state.projectId), JSON.stringify(state, null, 2), 'utf8');
+  // Atomic (temp + rename), for the same reason saveProject is: state.json is
+  // written by auto-advance and the scheduler off the fire-and-forget path
+  // while routes, the SSE layer and tests read it. See utils/atomicFile.ts.
+  await writeFileAtomic(paths.stateJsonPath(state.projectId), JSON.stringify(state, null, 2));
 }
 
 export async function appendHistory(

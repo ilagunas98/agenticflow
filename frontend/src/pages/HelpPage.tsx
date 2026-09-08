@@ -1189,6 +1189,18 @@ export function HelpPage() {
               project page shows a <strong>Model:</strong> badge alongside Auto-advance and Autonomous whenever the
               current loop picked something other than Default.
             </p>
+            <p>
+              <strong>If a model isn&apos;t available on your account</strong>, the app refuses to start the loop or
+              the stage outright — you get a message naming the models you can pick instead, and nothing is spent.
+              The picker greys those options out ahead of time, so you normally see the refusal before you trigger
+              it rather than after.
+            </p>
+            <p>
+              That greying-out depends on the app being able to ask your Claude CLI which models your account has. If
+              it can&apos;t (the check is switched off, the CLI answers with nothing, or the request fails), the
+              picker simply shows all four options as normal and the choice is left to you — an unanswered check
+              never takes an option away.
+            </p>
             <p className="callout-info">
               This sets the model for the loop&apos;s own pipeline stages only — it is not the same as a model
               assigned to an individual promoted subagent in that loop&apos;s Agent Design output; a subagent whose
