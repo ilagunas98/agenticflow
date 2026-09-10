@@ -252,6 +252,16 @@ export function lastBugHuntPath(projectId: string): string {
   return path.join(watcherDir(projectId), 'last-bug-hunt.json');
 }
 
+/**
+ * Overwritten on every *failed* Bug Hunt run. Deliberately a separate file from
+ * `lastBugHuntPath`: a failure must never destroy the last successful hunt's
+ * `bugsFound`/`headSha`, so the two records coexist and the read route
+ * (`GET /:id/ideation/bug-hunt/last`) returns whichever carries the later `at`.
+ */
+export function lastBugHuntErrorPath(projectId: string): string {
+  return path.join(watcherDir(projectId), 'last-bug-hunt-error.json');
+}
+
 export function claudeSessionsDir(projectId: string): string {
   return path.join(projectDir(projectId), 'claude-sessions');
 }

@@ -41,6 +41,46 @@ async function readIfExists(p: string): Promise<string | undefined> {
   }
 }
 
+/** Normalized shape of `GET /:id/ideation/bug-hunt/last`'s 200 response. */
+interface BugHuntLastRecord {
+  ok: boolean;
+  at?: string;
+  headSha?: string;
+  bugsFound?: number;
+  error?: string;
+}
+
+/**
+ * Parses one of the two last-run records. `defaultOk` is what a record with no
+ * `ok` field means — `true` for the success file, which pre-dates the field.
+ * A missing, unparseable or non-object file yields `undefined` so one corrupt
+ * file can never 500 the route or hide the other record.
+ */
+function parseBugHuntRecord(raw: string | undefined, defaultOk: boolean): BugHuntLastRecord | undefined {
+  if (raw === undefined) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  const record = parsed as Record<string, unknown>;
+  return {
+    ok: typeof record.ok === 'boolean' ? record.ok : defaultOk,
+    ...(typeof record.at === 'string' ? { at: record.at } : {}),
+    ...(typeof record.headSha === 'string' ? { headSha: record.headSha } : {}),
+    ...(typeof record.bugsFound === 'number' ? { bugsFound: record.bugsFound } : {}),
+    ...(typeof record.error === 'string' ? { error: record.error } : {}),
+  };
+}
+
+/** A missing or unparseable `at` sorts oldest, so a well-formed record wins. */
+function bugHuntRecordTime(record: BugHuntLastRecord): number {
+  const ms = record.at ? Date.parse(record.at) : Number.NaN;
+  return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms;
+}
+
 /**
  * The ideation inbox: human-authored ideas and repo-watcher suggestions, listed
  * together. Promoting one into a loop is `POST /:id/loops` with its
@@ -169,13 +209,13 @@ export async function ideationRoutes(app: FastifyInstance): Promise<void> {
    * 503-no-generator / fire-in-background / 202 shape, plus a 409 for the
    * generator's own same-project concurrent-run guard.
    *
-   * ASSUMPTION (flagged for bug-hunt-generator-agent to confirm): `run()`'s
-   * same-project guard must reject/throw `BugHuntAlreadyRunningError`
-   * *before* any other async work, so this route can tell "already running"
-   * (409) apart from "accepted, running in background" (202) without
-   * blocking the response on the whole scan. If the generator instead only
-   * discovers the conflict deep into the run, this route needs a separate
-   * synchronous `isRunning(projectId)` check instead.
+   * `run()`'s same-project guard throws `BugHuntAlreadyRunningError`
+   * synchronously, before any awaited work (`run` is deliberately not
+   * declared `async`) — which is what lets this route tell "already running"
+   * (409) apart from "accepted, running in background" (202) without blocking
+   * the response on the whole scan. That contract is pinned by
+   * test/bugHunt.integration.test.ts; if it is ever broken, this route needs
+   * a separate synchronous `isRunning(projectId)` check instead.
    */
   app.post('/:id/ideation/bug-hunt', async (request, reply) => {
     const { id } = request.params as { id: string };
@@ -200,14 +240,43 @@ export async function ideationRoutes(app: FastifyInstance): Promise<void> {
     return { started: true };
   });
 
-  /** Thin read of the most recent Bug Hunt run's outcome, overwritten each run. */
+  /**
+   * Thin read of the most recent Bug Hunt run's outcome.
+   *
+   * Two files back this, each overwritten by its own kind of run:
+   * `watcher/last-bug-hunt.json` (a success, `{ ok: true, at, headSha,
+   * bugsFound }`) and `watcher/last-bug-hunt-error.json` (a failure,
+   * `{ ok: false, at, headSha?, error }`). They are separate precisely so a
+   * failed run cannot erase the last successful hunt's `bugsFound`, so this
+   * route reads both and returns whichever carries the later `at` — most
+   * recent wins. A legacy success record written before `ok` existed defaults
+   * to `ok: true`. A corrupt file is ignored rather than 500-ing the route.
+   * 404 only when neither file exists (or both are unreadable/corrupt).
+   *
+   * A no-commits skip writes no record at all — nothing was scanned — so it
+   * only shows up as a `bug_hunt_ready` SSE event.
+   */
   app.get('/:id/ideation/bug-hunt/last', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const raw = await readIfExists(paths.lastBugHuntPath(id));
-    if (!raw) {
+    const [successRaw, errorRaw] = await Promise.all([
+      readIfExists(paths.lastBugHuntPath(id)),
+      readIfExists(paths.lastBugHuntErrorPath(id)),
+    ]);
+
+    const records = [
+      parseBugHuntRecord(successRaw, true),
+      parseBugHuntRecord(errorRaw, false),
+    ].filter((r): r is BugHuntLastRecord => r !== undefined);
+
+    if (records.length === 0) {
       reply.code(404);
       return { error: 'No Bug Hunt run found for this project.' };
     }
-    return JSON.parse(raw);
+
+    let newest = records[0]!;
+    for (const record of records.slice(1)) {
+      if (bugHuntRecordTime(record) >= bugHuntRecordTime(newest)) newest = record;
+    }
+    return newest;
   });
 }

@@ -600,11 +600,22 @@ export interface BugHuntStartResult {
   reason?: string;
 }
 
-/** `GET /:id/ideation/bug-hunt/last`'s success body — see `api.getLastBugHunt`. */
+/**
+ * `GET /:id/ideation/bug-hunt/last`'s success body — see `api.getLastBugHunt`.
+ * The route returns the more recent of a success record (`ok: true`, with
+ * `bugsFound`) and a failure record (`ok: false`, with `error` and no
+ * `bugsFound`), which is why everything but `ok` is optional here: a record
+ * written before `ok` existed still parses (the route defaults it), and a
+ * failure record carries no count. `at` is optional for the same reason the
+ * backend's own `BugHuntLastRecord` makes it optional — a truncated or
+ * hand-edited record can lack it, and it sorts oldest rather than 500ing.
+ */
 export interface BugHuntLastRun {
-  at: string;
+  ok: boolean;
+  at?: string;
   headSha?: string;
-  bugsFound: number;
+  bugsFound?: number;
+  error?: string;
 }
 
 export interface PlanArtifact {

@@ -241,6 +241,101 @@ describe('ideation routes: api/routes/ideation.ts bug-report / Bug Hunt endpoint
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({ bugsFound: 2, headSha: 'deadbeef' });
     });
+
+    // --- The two-file last-run record ---------------------------------------
+    // A success writes watcher/last-bug-hunt.json; a failure writes the
+    // separate watcher/last-bug-hunt-error.json, precisely so a failed hunt
+    // cannot erase the last successful hunt's bugsFound. This route therefore
+    // has to read BOTH and return whichever carries the later `at`.
+
+    /** Both last-run files are per-test state here; clear them before each case. */
+    async function resetLastRunFiles(): Promise<void> {
+      await fs.mkdir(paths.watcherDir(PROJECT_ID), { recursive: true });
+      await fs.rm(paths.lastBugHuntPath(PROJECT_ID), { force: true });
+      await fs.rm(paths.lastBugHuntErrorPath(PROJECT_ID), { force: true });
+    }
+
+    async function writeSuccessRecord(record: unknown): Promise<void> {
+      await fs.writeFile(paths.lastBugHuntPath(PROJECT_ID), JSON.stringify(record, null, 2), 'utf8');
+    }
+
+    async function writeErrorRecord(record: unknown): Promise<void> {
+      await fs.writeFile(paths.lastBugHuntErrorPath(PROJECT_ID), JSON.stringify(record, null, 2), 'utf8');
+    }
+
+    function getLast() {
+      return app.inject({ method: 'GET', url: `/api/projects/${PROJECT_ID}/ideation/bug-hunt/last` });
+    }
+
+    it('404s when neither the success nor the error record exists', async () => {
+      await resetLastRunFiles();
+      const res = await getLast();
+      expect(res.statusCode).toBe(404);
+    });
+
+    it('returns a success record with an explicit ok: true', async () => {
+      await resetLastRunFiles();
+      await writeSuccessRecord({ ok: true, at: '2026-09-08T10:00:00.000Z', headSha: 'abc123', bugsFound: 3 });
+
+      const res = await getLast();
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ ok: true, bugsFound: 3, headSha: 'abc123' });
+      expect(res.json().error).toBeUndefined();
+    });
+
+    it('normalizes a legacy success record with no ok field to ok: true', async () => {
+      await resetLastRunFiles();
+      // Written before the `ok` field existed — it must not read as a failure.
+      await writeSuccessRecord({ at: '2026-09-08T10:00:00.000Z', headSha: 'abc123', bugsFound: 1 });
+
+      const res = await getLast();
+      expect(res.statusCode).toBe(200);
+      expect(res.json().ok).toBe(true);
+      expect(res.json().bugsFound).toBe(1);
+    });
+
+    it('returns a failure record as a 200 with ok: false and the error text', async () => {
+      await resetLastRunFiles();
+      await writeErrorRecord({ ok: false, at: '2026-09-08T11:00:00.000Z', error: 'the model subprocess died' });
+
+      const res = await getLast();
+      // A failed hunt is a recorded outcome, not a missing one: 200, not 404.
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ ok: false, error: 'the model subprocess died' });
+    });
+
+    it('returns the error record when it is the more recent of the two', async () => {
+      await resetLastRunFiles();
+      await writeSuccessRecord({ ok: true, at: '2026-09-08T10:00:00.000Z', headSha: 'older', bugsFound: 4 });
+      await writeErrorRecord({ ok: false, at: '2026-09-08T12:00:00.000Z', error: 'newer failure' });
+
+      const res = await getLast();
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ ok: false, error: 'newer failure' });
+      expect(res.json().bugsFound).toBeUndefined();
+    });
+
+    it('returns the success record when it is the more recent of the two', async () => {
+      await resetLastRunFiles();
+      await writeErrorRecord({ ok: false, at: '2026-09-08T10:00:00.000Z', error: 'older failure' });
+      await writeSuccessRecord({ ok: true, at: '2026-09-08T12:00:00.000Z', headSha: 'newer', bugsFound: 5 });
+
+      const res = await getLast();
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ ok: true, bugsFound: 5, headSha: 'newer' });
+      expect(res.json().error).toBeUndefined();
+    });
+
+    it('ignores a corrupt file rather than 500ing, and still returns the other record', async () => {
+      await resetLastRunFiles();
+      await fs.writeFile(paths.lastBugHuntPath(PROJECT_ID), '{not json at all', 'utf8');
+      await writeErrorRecord({ ok: false, at: '2026-09-08T09:00:00.000Z', error: 'readable failure' });
+
+      const res = await getLast();
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ ok: false, error: 'readable failure' });
+    });
+
   });
 
   // Regression coverage for the `archived` status transition, which has

@@ -12,9 +12,14 @@ export type PipelineEventType =
   | 'cost'
   | 'loop_completed'
   | 'suggestions_ready'
-  // On-demand, full-repo Bug Hunt scan (watcher/bugHuntGenerator.ts) — mirrors
-  // `suggestions_ready`'s publish site and query-invalidation handling below.
-  // Payload: `{ count, costUsd, headSha }`.
+  // On-demand, full-repo Bug Hunt scan (watcher/bugHuntGenerator.ts) —
+  // published exactly once per run that gets past the in-flight guard, on
+  // EVERY terminal path: success, skipped (empty repo) and failure. This is
+  // the frontend's only completion signal, which is why the failure path
+  // publishes too (IdeationPage.tsx drives its Bug Hunt banner off it).
+  // Payload: `{ ok, count, costUsd?, headSha?, skipped?: 'no-commits', error? }`.
+  // A run rejected by the in-flight guard publishes nothing — the caller
+  // already gets a 409.
   | 'bug_hunt_ready'
   | 'remote_push'
   | 'mirror_sync'
@@ -101,6 +106,12 @@ export function useProjectEvents(projectId: string | undefined) {
       // entries into it.
       if (event.type === 'loop_completed' || event.type === 'suggestions_ready' || event.type === 'bug_hunt_ready') {
         void queryClient.invalidateQueries({ queryKey: ['ideation', projectId] });
+      }
+      // A Bug Hunt run finished (success, skip or failure) — besides the new
+      // inbox entries handled above, it changes the "Last hunt: …" line, which
+      // is backed by its own query key.
+      if (event.type === 'bug_hunt_ready') {
+        void queryClient.invalidateQueries({ queryKey: ['bugHuntLast', projectId] });
       }
       // A push (manual or auto on loop completion) doesn't change pipeline state —
       // it's not in STATE_CHANGING_EVENTS — but it does change what the remote

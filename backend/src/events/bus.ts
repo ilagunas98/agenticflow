@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { logger } from '../utils/logger.js';
 
 export type PipelineEventType =
   | 'stage_started'
@@ -11,8 +12,13 @@ export type PipelineEventType =
   | 'loop_completed'
   | 'suggestions_ready'
   // On-demand, full-repo Bug Hunt scan (watcher/bugHuntGenerator.ts) —
-  // published on successful completion, alongside `suggestions_ready`'s
-  // publish site pattern. Payload: `{ count, costUsd, headSha }`.
+  // published exactly once per run() that gets past the in-flight guard, on
+  // EVERY terminal path: success, skipped (empty repo) and failure. This is
+  // the frontend's only completion signal, which is why the failure path
+  // publishes too. Payload:
+  // `{ ok, count, costUsd?, headSha?, skipped?: 'no-commits', error? }`.
+  // A run rejected by the in-flight guard publishes nothing — the caller
+  // already gets a 409.
   | 'bug_hunt_ready'
   // Payload: `{ ok, trigger: 'manual' | 'loop_completed', branch?, sha?, error?, kind?,
   // attempts?, retrying? }`. `error` (when present) is already scrubbed by the
@@ -75,8 +81,41 @@ export interface PipelineEvent {
 class EventBus extends EventEmitter {
   publish(event: Omit<PipelineEvent, 'ts'>): void {
     const full: PipelineEvent = { ...event, ts: new Date().toISOString() };
-    this.emit(full.projectId, full);
-    this.emit('*', full);
+    this.dispatch(full.projectId, full);
+    this.dispatch('*', full);
+  }
+
+  /**
+   * Fan-out with **per-subscriber fault isolation**, deliberately not a plain
+   * `emit`. Publishing is a synchronous call made from the middle of pipeline
+   * work (a stage transition, a background scan's terminal path, a push retry
+   * loop), and `emit` propagates a listener's throw straight back into that
+   * caller *and* skips every listener registered after the one that threw. A
+   * decorative subscriber must never be able to do either: the SSE route's
+   * `send` writes to a socket and `JSON.stringify`s an arbitrary payload, both
+   * of which can throw, and the Bug Hunt generator's success path publishes
+   * from inside a `.then()` whose `.catch` would otherwise turn a throwing
+   * subscriber into a *durable failure record* for a run that succeeded.
+   *
+   * `rawListeners()` (not `listeners()`) is what keeps `once` semantics intact,
+   * and it returns a copy, so a handler that subscribes/unsubscribes during
+   * dispatch behaves exactly as it does under `emit`.
+   *
+   * One deliberate consequence: a projectId of `'error'` no longer takes
+   * EventEmitter's special "unhandled 'error' event" path, which would have
+   * thrown the event object itself at the publisher.
+   */
+  private dispatch(key: string, event: PipelineEvent): void {
+    for (const listener of this.rawListeners(key)) {
+      try {
+        (listener as (e: PipelineEvent) => void).call(this, event);
+      } catch (err) {
+        logger.warn(
+          { err, eventType: event.type, projectId: event.projectId, key },
+          'event subscriber threw (ignored)',
+        );
+      }
+    }
   }
 
   subscribe(projectId: string, handler: (event: PipelineEvent) => void): () => void {

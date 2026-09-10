@@ -12,7 +12,7 @@ import * as paths from '../projects/paths.js';
 import { getProject, projectExists } from '../projects/projectStore.js';
 import type { BugReportsSubmission } from '../projects/schemas.js';
 import { logger } from '../utils/logger.js';
-import { recordBugReports } from './bugHuntStore.js';
+import { recordBugHuntFailure, recordBugReports } from './bugHuntStore.js';
 
 const BUG_HUNT_TOOLS = ['Read', 'Grep', 'Glob'];
 
@@ -20,6 +20,44 @@ const BUG_HUNT_TOOLS = ['Read', 'Grep', 'Glob'];
  *  spirit of promptBudget.ts's other inline caps — this list is meant to steer
  *  the model away from resubmitting, not to be a complete ledger. */
 const MAX_KNOWN_BUGS_CHARS = 6_000;
+
+/** Cap on the error text that reaches the SSE payload (and therefore a
+ *  browser). A failed SDK call's message can be enormous. */
+const MAX_EVENT_ERROR_CHARS = 500;
+
+/**
+ * The outcome of one Bug Hunt run, published as the `bug_hunt_ready` payload on
+ * every terminal path. Internal: the event payload is the public surface, and
+ * `run()` still resolves to `void`.
+ */
+interface BugHuntOutcome {
+  ok: boolean;
+  count: number;
+  costUsd?: number;
+  headSha?: string;
+  /** Set when the run ended without scanning — currently only 'no-commits'. */
+  skipped?: 'no-commits';
+  /** Present only when ok === false. Already capped to MAX_EVENT_ERROR_CHARS. */
+  error?: string;
+}
+
+function describeRunFailure(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  return message.length > MAX_EVENT_ERROR_CHARS
+    ? `${message.slice(0, MAX_EVENT_ERROR_CHARS)}…`
+    : message;
+}
+
+/**
+ * The single publish site for `bug_hunt_ready`. Every terminal path of a run
+ * that got past the in-flight guard goes through here exactly once, because
+ * this event is the frontend's only completion signal — a failure that
+ * published nothing left the UI spinning forever.
+ */
+function publishOutcome(projectId: string, outcome: BugHuntOutcome): void {
+  eventBus.publish({ type: 'bug_hunt_ready', projectId, data: outcome });
+  if (!outcome.ok) logger.warn({ projectId, error: outcome.error }, 'Bug Hunt scan failed');
+}
 
 export class BugHuntAlreadyRunningError extends Error {
   constructor(projectId: string) {
@@ -66,8 +104,10 @@ async function buildKnownOpenBugsSection(projectId: string): Promise<string> {
  * stands right now — it does not consult or advance
  * `watcher/last-scanned-commit.txt`, which stays scoped exclusively to the
  * feature-suggestion pipeline. `hasCommits` is used only as an early-return
- * guard for an empty repo; `headSha` is recorded per-run purely for
- * provenance/bookkeeping in `last-bug-hunt.json`.
+ * guard for an empty repo; `headSha` is resolved once, before the SDK call, and
+ * recorded purely for provenance — in `last-bug-hunt.json` on success and, via
+ * run()'s `provenance` handoff, in `last-bug-hunt-error.json` and the failure
+ * event on a run that died mid-scan.
  *
  * Read-only, same posture as `SuggestionGenerator`: `Read`/`Grep`/`Glob` only,
  * writes disallowed, `permissionMode: 'dontAsk'`. The system prompt explicitly
@@ -93,19 +133,51 @@ export class BugHuntGeneratorImpl implements BugHuntGenerator {
       throw new BugHuntAlreadyRunningError(projectId);
     }
     this.inFlight.add(projectId);
-    return this.doRun(projectId).finally(() => {
-      this.inFlight.delete(projectId);
-    });
+    // Filled in by doRun the moment HEAD is resolved, so a failure can still
+    // name the commit the run died on — the outcome object doRun returns only
+    // exists on the paths that *succeeded*, and provenance is most useful
+    // exactly when the run did not. Stays undefined when the run failed before
+    // (or while) resolving HEAD, in which case no sha is recorded at all.
+    const provenance: { headSha?: string } = {};
+    return (
+      this.doRun(projectId, provenance)
+        // Release the slot BEFORE publishing: a UI that re-triggers a hunt on
+        // receiving the completion event must not race a stale in-flight flag
+        // into a spurious 409.
+        .finally(() => {
+          this.inFlight.delete(projectId);
+        })
+        .then((outcome) => publishOutcome(projectId, outcome))
+        .catch(async (err: unknown) => {
+          const error = describeRunFailure(err);
+          // Durable, so the "Last hunt: …" line survives a reload. Never throws.
+          await recordBugHuntFailure(projectId, error, provenance.headSha);
+          publishOutcome(projectId, {
+            ok: false,
+            count: 0,
+            error,
+            ...(provenance.headSha ? { headSha: provenance.headSha } : {}),
+          });
+          // Rethrow: the route's `void runPromise.catch(...)` warn log and
+          // triggerBugHunt's own .catch both depend on this rejecting.
+          throw err;
+        })
+    );
   }
 
-  private async doRun(projectId: string): Promise<void> {
+  private async doRun(projectId: string, provenance: { headSha?: string }): Promise<BugHuntOutcome> {
     const codeDir = paths.codeDir(projectId);
     if (!(await hasCommits(codeDir))) {
       logger.info({ projectId }, 'code/ has no commits; skipping Bug Hunt scan');
-      return;
+      // Nothing was scanned, so no last-run record is written — only the event.
+      return { ok: true, count: 0, skipped: 'no-commits' };
     }
 
     const headSha = await currentSha(codeDir);
+    // Hand the sha to run()'s failure path immediately: everything below this
+    // line can throw, and a failure record that names the commit it died on is
+    // the whole reason the sha is captured before the SDK call.
+    provenance.headSha = headSha;
     const project = await getProject(projectId);
     const knownOpenBugs = await buildKnownOpenBugsSection(projectId);
 
@@ -155,15 +227,14 @@ export class BugHuntGeneratorImpl implements BugHuntGenerator {
 
     const recorded = captured ? await recordBugReports(projectId, headSha, captured) : [];
 
-    eventBus.publish({
-      type: 'bug_hunt_ready',
-      projectId,
-      data: { count: recorded.length, costUsd: result.costUsd, headSha },
-    });
     logger.info(
       { projectId, bugsFound: recorded.length, costUsd: result.costUsd, headSha },
       'Bug Hunt scan finished',
     );
+
+    // The publish happens in run(), not here, so every terminal path emits
+    // exactly one bug_hunt_ready.
+    return { ok: true, count: recorded.length, costUsd: result.costUsd, headSha };
   }
 }
 

@@ -1,7 +1,12 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type IdeationEntry, type IdeationKind, type LoopModelAlias } from '../api/client';
+import {
+  useProjectEvents,
+  type PipelineEvent,
+  type PipelineEventType,
+} from '../api/useProjectEvents';
 import { MarkdownViewer } from '../components/MarkdownViewer';
 import {
   ScheduleChoice,
@@ -27,6 +32,112 @@ function timeAgo(iso: string): string {
   if (hours < 24) return `${hours}h ago`;
   const days = Math.round(hours / 24);
   return `${days}d ago`;
+}
+
+/** Backstop for a dropped SSE stream — NOT the normal completion path,
+ *  which is the `*_ready` event. Without it a stream that dies mid-scan would
+ *  leave the "running" banner up forever, which is strictly worse than the
+ *  blind 4s timer this replaced. Deliberately generous: a full-repo Bug Hunt
+ *  legitimately takes minutes, so this must never fire on a healthy run. */
+const SCAN_FALLBACK_MS = 10 * 60_000;
+
+/**
+ * `bug_hunt_ready`'s payload (backend/src/watcher/bugHuntGenerator.ts's
+ * `BugHuntOutcome`, mirrored in backend/src/events/bus.ts). Published on every
+ * terminal path of a run that got past the in-flight guard: success
+ * (`ok: true` + `count`), empty repo (`ok: true, count: 0, skipped`) and
+ * failure (`ok: false, count: 0, error`, capped server-side). Local to this
+ * file — it has exactly one consumer.
+ */
+interface BugHuntEventData {
+  ok: boolean;
+  count: number;
+  costUsd?: number;
+  headSha?: string;
+  skipped?: 'no-commits';
+  error?: string;
+}
+
+/**
+ * `suggestions_ready`'s payload (backend/src/watcher/suggestionGenerator.ts's
+ * single publish site). Note the asymmetry with `BugHuntEventData`: there is
+ * no `ok` and no failure event at all — a failed suggestion scan publishes
+ * nothing — so receiving this event is unconditionally a success.
+ */
+interface SuggestionScanEventData {
+  count: number;
+  costUsd?: number;
+  headSha?: string;
+}
+
+/**
+ * The completion state machine for one background scan, shared by the Bug Hunt
+ * and the commit-delta suggestion scan so the two can't drift.
+ *
+ * Both mutations resolve on the route's 202 — after one HTTP round trip, not
+ * after the scan — so `mutation.isPending` says nothing about whether the scan
+ * is still running. The SSE `*_ready` event is the only honest completion
+ * signal; this hook owns nothing but the local banner state, since cache
+ * invalidation is handled centrally in `useProjectEvents`.
+ */
+function useScanProgress<T>(
+  events: PipelineEvent[],
+  eventType: PipelineEventType,
+  onFallbackExpiry: () => void,
+): { running: boolean; outcome: T | undefined; start: () => void; abandon: () => void } {
+  const [running, setRunning] = useState(false);
+  const [outcome, setOutcome] = useState<T | undefined>(undefined);
+  // `ts` of the last event of this type already consumed. This guard is
+  // mandatory: `events` is a NEW array on every event and `text`/`tool_use`
+  // churn constantly during a running stage, so without it the effect below
+  // would call setState on every unrelated event and loop.
+  const lastEventTs = useRef<string | null>(null);
+  const fallbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Kept in a ref so an inline arrow from the caller doesn't re-arm anything.
+  const onExpiry = useRef(onFallbackExpiry);
+  useEffect(() => {
+    onExpiry.current = onFallbackExpiry;
+  });
+
+  const clearFallback = useCallback(() => {
+    if (fallbackTimer.current !== null) {
+      clearTimeout(fallbackTimer.current);
+      fallbackTimer.current = null;
+    }
+  }, []);
+
+  /** The route accepted the run (202) — show "running" and arm the backstop. */
+  const start = useCallback(() => {
+    setOutcome(undefined);
+    setRunning(true);
+    clearFallback();
+    fallbackTimer.current = setTimeout(() => {
+      fallbackTimer.current = null;
+      setRunning(false);
+      onExpiry.current();
+    }, SCAN_FALLBACK_MS);
+  }, [clearFallback]);
+
+  /** The run never started (409/503, or a 200 "nothing to scan") — no event
+   *  is coming, so drop straight back to idle. */
+  const abandon = useCallback(() => {
+    clearFallback();
+    setRunning(false);
+  }, [clearFallback]);
+
+  useEffect(() => {
+    const latest = [...events].reverse().find((e) => e.type === eventType);
+    if (!latest || latest.ts === lastEventTs.current) return;
+    lastEventTs.current = latest.ts;
+    clearFallback();
+    setRunning(false);
+    setOutcome(latest.data as T);
+  }, [events, eventType, clearFallback]);
+
+  // Unmount: a pending backstop must not outlive the page.
+  useEffect(() => clearFallback, [clearFallback]);
+
+  return { running, outcome, start, abandon };
 }
 
 function SourceBadge({ source }: { source: IdeationEntry['source'] }) {
@@ -420,6 +531,10 @@ function EntryCard({
 export function IdeationPage() {
   const { id } = useParams<{ id: string }>();
   const projectId = id!;
+  // This page is the only one with Bug Hunt UI and had no SSE subscription at
+  // all. Cache invalidation stays centralised in the hook — the buffered
+  // `events` array is used here purely to drive local banner state.
+  const { events } = useProjectEvents(projectId);
   const queryClient = useQueryClient();
   const [showConsumed, setShowConsumed] = useState(false);
   const [kindTab, setKindTab] = useState<IdeationKind>('feature');
@@ -431,12 +546,33 @@ export function IdeationPage() {
   const stateQuery = useQuery({ queryKey: ['state', projectId], queryFn: () => api.getState(projectId) });
   const autoAdvance = stateQuery.data?.autoAdvance ?? false;
 
+  // Completion is driven by SSE, not by a guessed delay. The fallback callbacks
+  // below run ONLY when the stream dropped and no `*_ready` event ever arrived,
+  // so they have to refetch what the event handler would otherwise have
+  // invalidated centrally.
+  const suggestionScan = useScanProgress<SuggestionScanEventData>(events, 'suggestions_ready', () => {
+    void queryClient.invalidateQueries({ queryKey: ['ideation', projectId] });
+  });
+  const hunt = useScanProgress<BugHuntEventData>(events, 'bug_hunt_ready', () => {
+    void queryClient.invalidateQueries({ queryKey: ['ideation', projectId] });
+    void queryClient.invalidateQueries({ queryKey: ['bugHuntLast', projectId] });
+  });
+
   const scan = useMutation({
     mutationFn: () => api.scanRepo(projectId),
-    onSuccess: () => {
-      // The scan runs in the background; give it a moment before refetching.
-      setTimeout(() => void queryClient.invalidateQueries({ queryKey: ['ideation', projectId] }), 4000);
+    // Armed in onMutate (before the request), NOT in onSuccess: the scan's
+    // `*_ready` event travels on an already-open SSE connection and can
+    // legitimately land before the POST's own response is parsed. Arming
+    // afterwards would then re-show "running" for a run that had already
+    // reported in, with no second event coming to clear it — the banner would
+    // sit there until the 10-minute backstop.
+    onMutate: () => suggestionScan.start(),
+    // A 200 with `started: false` ("nothing new to scan") never runs a scan and
+    // therefore never publishes an event, so stand the banner back down.
+    onSuccess: (result) => {
+      if (!result.started) suggestionScan.abandon();
     },
+    onError: () => suggestionScan.abandon(),
   });
 
   const bugHuntLastQuery = useQuery({
@@ -446,14 +582,13 @@ export function IdeationPage() {
 
   const bugHunt = useMutation({
     mutationFn: () => api.startBugHunt(projectId),
-    onSuccess: () => {
-      // Same background-run treatment as `scan` above, plus refreshing the
-      // "Last hunt: …" line once the run has had a moment to finish.
-      setTimeout(() => {
-        void queryClient.invalidateQueries({ queryKey: ['ideation', projectId] });
-        void queryClient.invalidateQueries({ queryKey: ['bugHuntLast', projectId] });
-      }, 4000);
-    },
+    // Armed before the request, for the same reason as `scan` above — a fast
+    // failure can publish `bug_hunt_ready` before this POST's 202 is parsed.
+    // The 202 only means the run was accepted; `bug_hunt_ready` says it ended.
+    onMutate: () => hunt.start(),
+    // 409 (already running) / 503 (no generator) — the run never started, so
+    // no event is coming for this click.
+    onError: () => hunt.abandon(),
   });
 
   const inbox = inboxQuery.data;
@@ -500,16 +635,32 @@ export function IdeationPage() {
         <>
           <div className="row section">
             <NewIdeaForm projectId={projectId} />
-            <button type="button" className="btn btn-ghost" disabled={scan.isPending} onClick={() => scan.mutate()}>
-              {scan.isPending ? 'Scanning…' : 'Scan repo for suggestions'}
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={scan.isPending || suggestionScan.running}
+              onClick={() => scan.mutate()}
+            >
+              {scan.isPending || suggestionScan.running ? 'Scanning…' : 'Scan repo for suggestions'}
             </button>
           </div>
 
           {scan.isError && <p className="callout-error">{(scan.error as Error).message}</p>}
           {scan.data && !scan.data.started && <p className="callout-info">{scan.data.reason}</p>}
-          {scan.data?.started && (
+          {suggestionScan.running && (
             <p className="callout-info">
-              Scanning {scan.data.commits} commit(s) — suggestions will appear here shortly.
+              {scan.data?.commits !== undefined
+                ? `Scanning ${scan.data.commits} commit(s) — this runs in the background.`
+                : 'Repo scan running — this runs in the background.'}
+            </p>
+          )}
+          {!suggestionScan.running && suggestionScan.outcome && (
+            <p className="callout-info">
+              Repo scan finished —{' '}
+              {suggestionScan.outcome.count === 0
+                ? 'no new suggestions'
+                : `${suggestionScan.outcome.count} suggestion${suggestionScan.outcome.count === 1 ? '' : 's'} added`}
+              .
             </p>
           )}
         </>
@@ -517,8 +668,15 @@ export function IdeationPage() {
         <>
           <div className="row section">
             <NewBugForm projectId={projectId} />
-            <button type="button" className="btn btn-ghost" disabled={bugHunt.isPending} onClick={() => bugHunt.mutate()}>
-              {bugHunt.isPending ? 'Scanning…' : 'Bug Hunt'}
+            <button
+              type="button"
+              className="btn btn-ghost"
+              // Tracks the SCAN (the SSE-backed `hunting` flag), not the POST:
+              // the mutation resolves on the 202, seconds into a minutes-long run.
+              disabled={bugHunt.isPending || hunt.running}
+              onClick={() => bugHunt.mutate()}
+            >
+              {bugHunt.isPending || hunt.running ? 'Scanning…' : 'Bug Hunt'}
             </button>
           </div>
 
@@ -528,13 +686,37 @@ export function IdeationPage() {
             <Link to="/help#bug-reports" className="help-link">Learn more →</Link>
           </p>
 
+          {/* A refused start (409 already running / 503 no generator) is a
+              distinct class from a run that started and then died — the latter
+              arrives as `ok: false` on the event below. */}
           {bugHunt.isError && <p className="callout-error">{(bugHunt.error as Error).message}</p>}
-          {bugHunt.data?.started && (
-            <p className="callout-info">Bug Hunt running — findings will appear here shortly.</p>
+          {hunt.running && (
+            <p className="callout-info">Bug Hunt running — this reads the whole repo and can take a few minutes.</p>
+          )}
+          {!hunt.running && hunt.outcome && (
+            hunt.outcome.ok ? (
+              hunt.outcome.skipped === 'no-commits' ? (
+                <p className="callout-info">Nothing to scan — code/ has no commits yet.</p>
+              ) : (
+                <p className="callout-info">
+                  Bug Hunt finished —{' '}
+                  {hunt.outcome.count === 0
+                    ? 'no new bugs found'
+                    : `${hunt.outcome.count} bug${hunt.outcome.count === 1 ? '' : 's'} found`}
+                  .
+                </p>
+              )
+            ) : (
+              <p className="callout-error">Bug Hunt failed: {hunt.outcome.error ?? 'unknown error'}</p>
+            )
           )}
           {lastHunt && (
             <p className="muted" style={{ fontSize: '0.85rem' }}>
-              Last hunt: {lastHunt.bugsFound} bug{lastHunt.bugsFound === 1 ? '' : 's'} found, {timeAgo(lastHunt.at)}
+              {lastHunt.ok === false
+                ? `Last hunt: failed${lastHunt.at ? `, ${timeAgo(lastHunt.at)}` : ''}`
+                : `Last hunt: ${lastHunt.bugsFound ?? 0} bug${(lastHunt.bugsFound ?? 0) === 1 ? '' : 's'} found${
+                    lastHunt.at ? `, ${timeAgo(lastHunt.at)}` : ''
+                  }`}
             </p>
           )}
         </>
