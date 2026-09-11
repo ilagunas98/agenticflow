@@ -662,10 +662,11 @@ export function HelpPage() {
                     <td>
                       <span className="mono">UPDATE_VERIFY_COMMANDS</span>
                     </td>
-                    <td>type-check + frontend build</td>
+                    <td>backend type-check + frontend build + frontend tests</td>
                     <td>
-                      Comma-separated commands that must all pass in the throwaway copy before the switch. Emptying it
-                      removes the safety net entirely.
+                      Comma-separated commands that must all pass in the throwaway copy before the switch — so a failing
+                      frontend test blocks an update just as a broken build does. Emptying it removes the safety net
+                      entirely.
                     </td>
                   </tr>
                   <tr>

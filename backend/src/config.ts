@@ -151,16 +151,37 @@ const envSchema = z.object({
   // network fetch. The GUI polls, and several browser tabs poll independently,
   // so without this every tab would be its own fetch.
   UPDATE_CHECK_TTL_MS: z.coerce.number().int().nonnegative().default(60000),
-  // Wall clock for the whole pre-merge verification (worktree checkout, any
-  // dependency install, and every verify command together).
+  // Wall clock applied to EACH pre-merge shell-out separately — the dependency
+  // install, then every UPDATE_VERIFY_COMMANDS entry in turn — not to all of
+  // them together (applyUpdate.ts's `runCommand` takes this per invocation and
+  // SIGKILLs that one child). So the worst case an operator waits is roughly
+  // this times (1 + number of commands); budget accordingly before adding a
+  // fourth command, rather than reading this as a total.
   UPDATE_VERIFY_TIMEOUT_MS: z.coerce.number().int().positive().default(600000),
   // What must pass, in a throwaway worktree at the incoming commit, before the
-  // live checkout is allowed to fast-forward onto it. Comma-separated; an empty
-  // value means no verification at all (the pre-update behaviour). Overridable
-  // so the test suite can substitute something that never shells out to npm.
+  // live checkout is allowed to fast-forward onto it (applyUpdate runs these
+  // there, then removes the worktree, then `merge --ff-only`). Comma-separated;
+  // an empty value means no verification at all (the pre-update behaviour).
+  // Overridable so the test suite can substitute something that never shells
+  // out to npm.
+  //
+  // Ordered cheapest-first, because they run sequentially and the first failure
+  // is what the operator sees: backend type-check, then the frontend build,
+  // then the frontend test suite. The build must precede the tests — it is
+  // `tsc -b`, and frontend/tsconfig.test.json puts `test/` inside that build,
+  // so a type error in a test file is caught by the fast compile rather than by
+  // the slower jsdom run. A failing frontend test blocks a self-update just as
+  // a build failure does.
+  //
+  // The *backend* suite is deliberately still absent: it is long-running and
+  // reaches real git fixtures. That asymmetry is a cost/benefit call, not an
+  // oversight — don't "fix" it by adding `npm run test --workspace backend`
+  // without weighing what a multi-minute verify does to the update button.
   UPDATE_VERIFY_COMMANDS: z
     .string()
-    .default('npm run typecheck --workspace backend,npm run build --workspace frontend'),
+    .default(
+      'npm run typecheck --workspace backend,npm run build --workspace frontend,npm run test --workspace frontend',
+    ),
   // --- Artifact retention (orchestrator/retention.ts). Kill switch for the
   // *automatic* loop-close trigger only; the manual preview/prune API routes
   // work regardless, like the manual remote push route works with

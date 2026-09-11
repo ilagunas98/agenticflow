@@ -1,0 +1,40 @@
+{
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.test.tsbuildinfo",
+    "target": "es2023",
+    "lib": ["ES2023", "DOM"],
+    "module": "esnext",
+    /* No "vitest/globals": vitest.config.ts sets `globals: false`, so every
+       test file imports describe/it/expect from 'vitest' explicitly. */
+    /* "vite/client" alongside "node": test files import straight from ../src,
+       and src/api/client.ts reads `import.meta.env` — without it every test
+       that transitively pulls in client.ts fails tsc -b with TS2339. */
+    "types": ["node", "vite/client"],
+    "allowArbitraryExtensions": true,
+    "skipLibCheck": true,
+
+    /* Bundler mode — mirrors tsconfig.app.json, since test files import
+       straight from ../src and must typecheck under the same rules. */
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "jsx": "react-jsx",
+
+    /* Linting */
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "erasableSyntaxOnly": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  /* FAILURE MODE TO KNOW: this project is referenced from tsconfig.json, and a
+     referenced project that matches ZERO files fails `tsc -b` outright with
+     TS18003 ("No inputs were found in config file"). So `frontend/test/` must
+     never become empty — emptying it breaks `npm run build:frontend`, and with
+     it the self-update that runs that build (UPDATE_VERIFY_COMMANDS). The
+     mirror-image trap lives in vitest.config.ts, whose `vitest run` exits 1 on
+     "No test files found". Removing the last test means removing this project
+     reference too, not just the file. */
+  "include": ["test"]
+}

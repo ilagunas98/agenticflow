@@ -1,12 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type IdeationEntry, type IdeationKind, type LoopModelAlias } from '../api/client';
-import {
-  useProjectEvents,
-  type PipelineEvent,
-  type PipelineEventType,
-} from '../api/useProjectEvents';
+import { useProjectEvents } from '../api/useProjectEvents';
 import { MarkdownViewer } from '../components/MarkdownViewer';
 import {
   ScheduleChoice,
@@ -17,6 +13,7 @@ import {
 } from '../components/ScheduleChoice';
 import { ModelChoice } from '../components/ModelChoice';
 import { useModelCatalog } from '../api/useModelCatalog';
+import { useScanProgress } from '../lib/useScanProgress';
 
 // Mirrors RetentionPanel.tsx/SchedulePanel.tsx's identically-named helper —
 // there's no shared time-formatting util in this codebase yet, so this is a
@@ -33,13 +30,6 @@ function timeAgo(iso: string): string {
   const days = Math.round(hours / 24);
   return `${days}d ago`;
 }
-
-/** Backstop for a dropped SSE stream — NOT the normal completion path,
- *  which is the `*_ready` event. Without it a stream that dies mid-scan would
- *  leave the "running" banner up forever, which is strictly worse than the
- *  blind 4s timer this replaced. Deliberately generous: a full-repo Bug Hunt
- *  legitimately takes minutes, so this must never fire on a healthy run. */
-const SCAN_FALLBACK_MS = 10 * 60_000;
 
 /**
  * `bug_hunt_ready`'s payload (backend/src/watcher/bugHuntGenerator.ts's
@@ -68,76 +58,6 @@ interface SuggestionScanEventData {
   count: number;
   costUsd?: number;
   headSha?: string;
-}
-
-/**
- * The completion state machine for one background scan, shared by the Bug Hunt
- * and the commit-delta suggestion scan so the two can't drift.
- *
- * Both mutations resolve on the route's 202 — after one HTTP round trip, not
- * after the scan — so `mutation.isPending` says nothing about whether the scan
- * is still running. The SSE `*_ready` event is the only honest completion
- * signal; this hook owns nothing but the local banner state, since cache
- * invalidation is handled centrally in `useProjectEvents`.
- */
-function useScanProgress<T>(
-  events: PipelineEvent[],
-  eventType: PipelineEventType,
-  onFallbackExpiry: () => void,
-): { running: boolean; outcome: T | undefined; start: () => void; abandon: () => void } {
-  const [running, setRunning] = useState(false);
-  const [outcome, setOutcome] = useState<T | undefined>(undefined);
-  // `ts` of the last event of this type already consumed. This guard is
-  // mandatory: `events` is a NEW array on every event and `text`/`tool_use`
-  // churn constantly during a running stage, so without it the effect below
-  // would call setState on every unrelated event and loop.
-  const lastEventTs = useRef<string | null>(null);
-  const fallbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Kept in a ref so an inline arrow from the caller doesn't re-arm anything.
-  const onExpiry = useRef(onFallbackExpiry);
-  useEffect(() => {
-    onExpiry.current = onFallbackExpiry;
-  });
-
-  const clearFallback = useCallback(() => {
-    if (fallbackTimer.current !== null) {
-      clearTimeout(fallbackTimer.current);
-      fallbackTimer.current = null;
-    }
-  }, []);
-
-  /** The route accepted the run (202) — show "running" and arm the backstop. */
-  const start = useCallback(() => {
-    setOutcome(undefined);
-    setRunning(true);
-    clearFallback();
-    fallbackTimer.current = setTimeout(() => {
-      fallbackTimer.current = null;
-      setRunning(false);
-      onExpiry.current();
-    }, SCAN_FALLBACK_MS);
-  }, [clearFallback]);
-
-  /** The run never started (409/503, or a 200 "nothing to scan") — no event
-   *  is coming, so drop straight back to idle. */
-  const abandon = useCallback(() => {
-    clearFallback();
-    setRunning(false);
-  }, [clearFallback]);
-
-  useEffect(() => {
-    const latest = [...events].reverse().find((e) => e.type === eventType);
-    if (!latest || latest.ts === lastEventTs.current) return;
-    lastEventTs.current = latest.ts;
-    clearFallback();
-    setRunning(false);
-    setOutcome(latest.data as T);
-  }, [events, eventType, clearFallback]);
-
-  // Unmount: a pending backstop must not outlive the page.
-  useEffect(() => clearFallback, [clearFallback]);
-
-  return { running, outcome, start, abandon };
 }
 
 function SourceBadge({ source }: { source: IdeationEntry['source'] }) {
@@ -638,24 +558,54 @@ export function IdeationPage() {
             <button
               type="button"
               className="btn btn-ghost"
+              // The label is deliberately STABLE across states. It used to swap to
+              // "Scanning…", which (a) gave the button a different accessible name
+              // mid-scan, so no single query — by a screen reader user, a
+              // voice-control user, or a test — reached it across states, (b) was
+              // ambiguous with the Bug Hunt button's identical busy label, and
+              // (c) could read "Scanning…" for a run that had already finished,
+              // because it also tracked `isPending` after the `*_ready` event had
+              // already cleared `running`. The busy state now lives in `disabled`
+              // + `aria-busy` and, visibly, in the role="status" banner below —
+              // which says more than one word ever could. Keeping the visible text
+              // and the accessible name identical is also what makes an
+              // `aria-label` unnecessary here (WCAG 2.5.3, label in name).
               disabled={scan.isPending || suggestionScan.running}
+              aria-busy={scan.isPending || suggestionScan.running}
               onClick={() => scan.mutate()}
             >
-              {scan.isPending || suggestionScan.running ? 'Scanning…' : 'Scan repo for suggestions'}
+              Scan repo for suggestions
             </button>
           </div>
 
-          {scan.isError && <p className="callout-error">{(scan.error as Error).message}</p>}
-          {scan.data && !scan.data.started && <p className="callout-info">{scan.data.reason}</p>}
+          {/* Every one of these scan banners is a live region: the outcome of a
+              run that takes minutes arrives asynchronously, long after the click
+              that started it, so without a role a screen-reader user is never told
+              it finished. `role="status"` (polite) for progress and outcomes,
+              `role="alert"` (assertive) for a refusal or a failure. Both imply
+              their own aria-live, so no aria-live attribute is needed. */}
+          {scan.isError && <p className="callout-error" role="alert">{(scan.error as Error).message}</p>}
+          {/* No guard against a PREVIOUS run's answer is needed here, and the
+              reason is a react-query implementation detail worth knowing: its
+              mutation reducer sets `data: undefined` on every re-run (the
+              `pending` case in @tanstack/query-core's mutation.js), not just
+              `error: null`. So a second click drops the first run's
+              `started: false` reason and its `commits` count by itself, and
+              these two live regions can never be on screen contradicting each
+              other. `IdeationPage.banner.test.tsx` pins that, because it is
+              behaviour we inherit rather than behaviour we wrote. */}
+          {scan.data && !scan.data.started && (
+            <p className="callout-info" role="status">{scan.data.reason}</p>
+          )}
           {suggestionScan.running && (
-            <p className="callout-info">
+            <p className="callout-info" role="status">
               {scan.data?.commits !== undefined
                 ? `Scanning ${scan.data.commits} commit(s) — this runs in the background.`
                 : 'Repo scan running — this runs in the background.'}
             </p>
           )}
           {!suggestionScan.running && suggestionScan.outcome && (
-            <p className="callout-info">
+            <p className="callout-info" role="status">
               Repo scan finished —{' '}
               {suggestionScan.outcome.count === 0
                 ? 'no new suggestions'
@@ -671,12 +621,15 @@ export function IdeationPage() {
             <button
               type="button"
               className="btn btn-ghost"
-              // Tracks the SCAN (the SSE-backed `hunting` flag), not the POST:
-              // the mutation resolves on the 202, seconds into a minutes-long run.
+              // Disabled tracks the SCAN (the SSE-backed `hunt.running` flag) as
+              // well as the POST: the mutation resolves on the 202, seconds into a
+              // minutes-long run. The *label* no longer tracks either — see the
+              // suggestion-scan button above for why it is stable.
               disabled={bugHunt.isPending || hunt.running}
+              aria-busy={bugHunt.isPending || hunt.running}
               onClick={() => bugHunt.mutate()}
             >
-              {bugHunt.isPending || hunt.running ? 'Scanning…' : 'Bug Hunt'}
+              Bug Hunt
             </button>
           </div>
 
@@ -689,16 +642,16 @@ export function IdeationPage() {
           {/* A refused start (409 already running / 503 no generator) is a
               distinct class from a run that started and then died — the latter
               arrives as `ok: false` on the event below. */}
-          {bugHunt.isError && <p className="callout-error">{(bugHunt.error as Error).message}</p>}
+          {bugHunt.isError && <p className="callout-error" role="alert">{(bugHunt.error as Error).message}</p>}
           {hunt.running && (
-            <p className="callout-info">Bug Hunt running — this reads the whole repo and can take a few minutes.</p>
+            <p className="callout-info" role="status">Bug Hunt running — this reads the whole repo and can take a few minutes.</p>
           )}
           {!hunt.running && hunt.outcome && (
             hunt.outcome.ok ? (
               hunt.outcome.skipped === 'no-commits' ? (
-                <p className="callout-info">Nothing to scan — code/ has no commits yet.</p>
+                <p className="callout-info" role="status">Nothing to scan — code/ has no commits yet.</p>
               ) : (
-                <p className="callout-info">
+                <p className="callout-info" role="status">
                   Bug Hunt finished —{' '}
                   {hunt.outcome.count === 0
                     ? 'no new bugs found'
@@ -707,7 +660,7 @@ export function IdeationPage() {
                 </p>
               )
             ) : (
-              <p className="callout-error">Bug Hunt failed: {hunt.outcome.error ?? 'unknown error'}</p>
+              <p className="callout-error" role="alert">Bug Hunt failed: {hunt.outcome.error ?? 'unknown error'}</p>
             )
           )}
           {lastHunt && (
