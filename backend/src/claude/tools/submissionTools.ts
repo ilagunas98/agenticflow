@@ -21,7 +21,13 @@ import {
   suggestionsSubmissionSchema,
   type SuggestionsSubmission,
 } from '../../projects/schemas.js';
+import {
+  getIdeationEntry,
+  IdeationEntryNotFoundError,
+  updateIdeationEntry,
+} from '../../projects/ideationStore.js';
 import { writeFrontmatterDoc } from '../../utils/markdown.js';
+import { logger } from '../../utils/logger.js';
 import { appendKnowledgeEntries } from '../../knowledge/knowledgeStore.js';
 import { renderSubagentFile, subagentFileName } from '../subagentFiles.js';
 
@@ -293,6 +299,89 @@ export function buildImplementationCompletionServer(ctx: SubmissionContext): Sub
 }
 
 /**
+ * Flips each open bug report the Bug Fix run claims to have fixed to
+ * `status: 'archived'`, so a fixed bug drops out of the ideation inbox, out of
+ * the next loop's Bug Fix work queue, and out of Bug Hunt's do-not-resubmit
+ * list without a human having to click Archive on it.
+ *
+ * This is deliberate user-data mutation, chosen by the loop-0030 reviewer
+ * (open question 3: "auto-flip those entries to status:'archived' after a
+ * successful submission") over the plan body's original leave-them-alone
+ * non-goal. The trade-off is explicit and worth naming: **a model's claim is
+ * not evidence**, so this can archive a bug that was not really fixed. What
+ * makes that acceptable rather than destructive is that `archived` is
+ * reversible straight from the GUI — an archived entry's card offers "Restore
+ * to pending" — and nothing is deleted. That is also why the `info` audit line
+ * below names every id archived and every id skipped: a model's claim is the
+ * only input here.
+ *
+ * Two postures are load-bearing:
+ *
+ * - **Guarded.** Only an entry that exists, is `status: 'pending'` and is
+ *   `kind: 'bug'` is flipped. Anything else — an unknown or hallucinated id, an
+ *   already-consumed entry (this loop's own idea, say), an already-archived
+ *   one, or a feature suggestion — is skipped and logged, never created and
+ *   never touched. Each id is guarded individually so one bad id cannot skip
+ *   the rest.
+ * - **Non-fatal, and last.** It runs *after* both of this stage's real
+ *   artifacts — `bugfix/report.md` and the knowledge-base append — are on
+ *   disk, so it can neither prevent nor condition either write, and every
+ *   failure here is swallowed at `warn`. By this point the stage has done its
+ *   whole already-paid-for job; a bad write here must not turn a completed Bug
+ *   Fix run into a stage failure. The ordering matters in the other direction
+ *   too: a throw from one of those writes fails the tool call and leaves the
+ *   stage recorded as never having submitted, and a human reruns from there —
+ *   so archiving first would hand that rerun a queue with the bugs already
+ *   dropped out of it on the strength of a submission that never landed.
+ */
+async function archiveAddressedBugEntries(ctx: SubmissionContext, addressedBugIds: string[]): Promise<void> {
+  try {
+    const ids = [...new Set(addressedBugIds.map((id) => id.trim()).filter(Boolean))];
+    if (!ids.length) return;
+
+    const archived: string[] = [];
+    const skipped: { entryId: string; reason: string }[] = [];
+
+    for (const entryId of ids) {
+      try {
+        const entry = await getIdeationEntry(ctx.projectId, entryId);
+        if (entry.kind !== 'bug') {
+          skipped.push({ entryId, reason: `kind is '${entry.kind}', not 'bug'` });
+          continue;
+        }
+        if (entry.status !== 'pending') {
+          skipped.push({ entryId, reason: `status is '${entry.status}', not 'pending'` });
+          continue;
+        }
+        await updateIdeationEntry(ctx.projectId, entryId, { status: 'archived' });
+        archived.push(entryId);
+      } catch (err) {
+        if (err instanceof IdeationEntryNotFoundError) {
+          skipped.push({ entryId, reason: 'no such ideation entry' });
+        } else {
+          skipped.push({ entryId, reason: 'update failed' });
+          logger.warn(
+            { projectId: ctx.projectId, loopId: ctx.loopId, entryId, err },
+            'failed to archive addressed bug report after bug-fix submission',
+          );
+        }
+      }
+    }
+
+    logger.info(
+      { projectId: ctx.projectId, loopId: ctx.loopId, archived, skipped, archivedCount: archived.length },
+      `archived ${archived.length} of ${ids.length} addressed bug report(s) after bug-fix submission`,
+    );
+  } catch (err) {
+    // Never fatal: the report is already on disk and the stage's work is done.
+    logger.warn(
+      { projectId: ctx.projectId, loopId: ctx.loopId, err },
+      'auto-archiving addressed bug reports failed; bug-fix submission is unaffected',
+    );
+  }
+}
+
+/**
  * Builds the Bug Fix / Learning stage's submissions MCP server (`submit_learnings`).
  * Writes `bugfix/report.md` and appends each learning to the project-wide
  * `knowledge/knowledge.jsonl`, regenerating the digest — extraction IS this
@@ -317,14 +406,35 @@ export function buildBugfixSubmissionServer(ctx: SubmissionContext): SubmissionS
         )
         .default([])
         .describe('Structured learnings to persist to the knowledge base for future loops.'),
+      addressedBugIds: z
+        .array(z.string())
+        .default([])
+        .describe(
+          'Ids of the open bug reports you actually fixed in this run, copied verbatim from the ids ' +
+            'in the open-bug-reports list in your prompt (e.g. "idea-0041"). Empty array when you fixed ' +
+            'none of them — only list a report whose fix you verified in this run, not one you merely ' +
+            'investigated or left in the queue.',
+        ),
     },
     async (args) => {
       const submission = bugfixSubmissionSchema.parse(args);
       await fs.mkdir(paths.bugfixDir(ctx.projectId, ctx.loopId), { recursive: true });
 
       const doc = writeFrontmatterDoc(
-        { loopId: ctx.loopId, submittedAt: new Date().toISOString(), learningsCount: submission.learnings.length },
-        submission.fixesSummary,
+        {
+          loopId: ctx.loopId,
+          submittedAt: new Date().toISOString(),
+          learningsCount: submission.learnings.length,
+          // Omitted entirely when empty, matching ideationStore.renderEntry's
+          // drop-empty-keys convention — an `addressedBugIds: []` line in every
+          // report would be noise in the artifact Planning reads back.
+          ...(submission.addressedBugIds.length
+            ? { addressedBugIds: submission.addressedBugIds }
+            : {}),
+        },
+        submission.addressedBugIds.length
+          ? `${submission.fixesSummary.trim()}\n\n**Addressed open bug reports:** ${submission.addressedBugIds.join(', ')}\n`
+          : submission.fixesSummary,
       );
       await fs.writeFile(paths.bugfixReportPath(ctx.projectId, ctx.loopId), doc, 'utf8');
 
@@ -333,6 +443,15 @@ export function buildBugfixSubmissionServer(ctx: SubmissionContext): SubmissionS
         const lines = `${recorded.map((e) => JSON.stringify(e)).join('\n')}\n`;
         await fs.appendFile(paths.bugfixLearningsJsonlPath(ctx.projectId, ctx.loopId), lines, 'utf8');
       }
+
+      // Last, after *both* of this stage's real artifacts are on disk. Every
+      // write above can still throw and fail the tool call — which leaves
+      // `submitted` false and the stage recorded as never having produced its
+      // artifact — and a stage in that state is one a human resumes or reruns.
+      // Archiving before them would hand that rerun a work queue with the
+      // bugs already removed from it, on the strength of a submission that
+      // never completed.
+      await archiveAddressedBugEntries(ctx, submission.addressedBugIds);
 
       submitted = true;
       return {

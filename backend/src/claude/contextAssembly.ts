@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { SYSTEM_PROMPT_DYNAMIC_BOUNDARY } from '@anthropic-ai/claude-agent-sdk';
 import { ensureRepoMap } from '../knowledge/repoMap.js';
 import { readLoopIdeaSnapshot } from '../orchestrator/loopLifecycle.js';
+import { listOpenBugEntries } from '../projects/ideationStore.js';
 import * as paths from '../projects/paths.js';
 import type { Project } from '../projects/schemas.js';
 import {
@@ -17,11 +18,13 @@ import {
 import {
   joinSections,
   knowledgeSection,
+  openBugReportsSection,
   projectSection,
   rejectionSection,
   tokenHistorySection,
 } from './promptSections.js';
 import { readSpendLedger, summarizeStageSpendHistory } from './spendLedger.js';
+import { logger } from '../utils/logger.js';
 
 async function readIfExists(p: string): Promise<string | undefined> {
   try {
@@ -341,6 +344,30 @@ const BUGFIX_STATIC =
   REPO_MAP_INSTRUCTION;
 
 /**
+ * The Bug Fix stage's closing instruction.
+ *
+ * The open bug reports are a **work queue**, not background reading: this stage
+ * is the only one that fixes bugs, so a list it was told to merely "consider"
+ * is a list nothing ever acts on. Three framings in here are load-bearing:
+ * bugs touching this loop's change come first (they are the ones this loop is
+ * accountable for and the ones whose context is freshest), every fix has to be
+ * verified because this stage has **no review gate** and its output is published
+ * when the loop closes, and anything too large to finish safely is left in the
+ * queue and named — an unreported half-fix is worse than an untouched bug.
+ *
+ * Worded so it still reads correctly when there are no open bug reports at all
+ * and `openBugReportsSection` therefore contributed nothing.
+ */
+const BUGFIX_CLOSING_INSTRUCTION =
+  'Review the implementation and fix any bugs you find in it. Any open bug reports listed above are this ' +
+  "project's work queue: work through as many of them as you can, starting with any caused by or " +
+  'overlapping this loop\'s change, then the rest. Prefer small, local, verified fixes over large ' +
+  'rewrites, and leave anything you judge too large to finish safely in this stage in the queue, saying so ' +
+  'in `fixesSummary`. This stage has no review gate and its output is published when the loop closes, so ' +
+  'verify each fix rather than assuming it. List the ids of the bug reports you actually fixed in ' +
+  '`addressedBugIds`, then submit your fixes summary and learnings via `submit_learnings`.';
+
+/**
  * Assembles the Bug Fix / Learning stage's context.
  *
  * The stable half (role, project, repo map, knowledge) stays in the system
@@ -354,7 +381,7 @@ export async function assembleBugfixContext(
   project: Project,
   loopId: string,
 ): Promise<BugfixContext> {
-  const [changesDiff, changesStat, completionRaw, knowledgeIndex, repoMap, reviewRaw] =
+  const [changesDiff, changesStat, completionRaw, knowledgeIndex, repoMap, reviewRaw, openBugs] =
     await Promise.all([
       readIfExists(paths.implementationChangesDiffPath(project.id, loopId)),
       readIfExists(paths.implementationChangesStatPath(project.id, loopId)),
@@ -362,6 +389,16 @@ export async function assembleBugfixContext(
       readIfExists(paths.knowledgeIndexPath(project.id)),
       ensureRepoMap(project.id),
       readIfExists(paths.implementationReviewPath(project.id, loopId)),
+      // The work queue is a *supplement* to this stage's job, never a
+      // precondition for it: an unreadable or malformed ideation entry must
+      // never fail a paid stage, so this degrades to "no open bugs".
+      listOpenBugEntries(project.id).catch((err: unknown) => {
+        logger.warn(
+          { projectId: project.id, err },
+          'failed to read open bug reports for Bug Fix prompt (non-fatal)',
+        );
+        return [];
+      }),
     ]);
 
   let reviewNotes: string | undefined;
@@ -411,7 +448,11 @@ export async function assembleBugfixContext(
     changesDiff &&
       `## Implementation diff for this loop\n\n\`\`\`diff\n${truncateForPrompt(changesDiff, MAX_INLINE_DIFF_CHARS, 'diff')}\n\`\`\``,
     reviewNotes && `## Human reviewer feedback on the implementation\n\n${reviewNotes}`,
-    'Review the implementation, fix any bugs you find, and submit your fixes summary and learnings via submit_learnings.',
+    // Volatile, per-project, and therefore user-prompt only: putting this in the
+    // system prompt's pre-boundary half would poison the server-wide shared
+    // cache prefix.
+    openBugReportsSection(openBugs),
+    BUGFIX_CLOSING_INSTRUCTION,
   );
 
   return { systemPrompt, userPrompt };

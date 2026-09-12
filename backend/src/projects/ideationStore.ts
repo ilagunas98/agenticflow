@@ -60,6 +60,34 @@ export async function listIdeationEntries(projectId: string): Promise<IdeationEn
   return entries;
 }
 
+/**
+ * Pending, unresolved bug reports — Bug Hunt findings and human-filed ones
+ * alike. This is the one definition of "open bug" in the app, shared by the Bug
+ * Hunt prompt's do-not-resubmit list (watcher/bugHuntGenerator.ts) and the Bug
+ * Fix stage's work list (claude/contextAssembly.ts), so the two can never
+ * disagree about which bugs are still outstanding.
+ *
+ * Two deliberate choices:
+ *
+ * - `watcher/bug-hunt-raw.jsonl` is **not** the source, even though it holds
+ *   every finding a hunt ever produced. The ideation entries are the deduped,
+ *   human-curated view: a human who deleted or archived a finding has said
+ *   "not this one", and the raw log ignores that.
+ * - Human-filed bug reports (`source: 'human'`, via `POST /:id/ideation/bugs`)
+ *   are included alongside `source: 'bug_hunt'` ones. They are the same shape
+ *   — same `kind: 'bug'`, same two-section body — and equally actionable, so
+ *   filtering by source would silently hide the reports a human cared enough
+ *   to write by hand.
+ *
+ * Formats nothing and catches nothing: each caller picks its own rendering and
+ * its own degrade posture. `listIdeationEntries` already returns `[]` for a
+ * project with no ideation directory.
+ */
+export async function listOpenBugEntries(projectId: string): Promise<IdeationEntry[]> {
+  const entries = await listIdeationEntries(projectId);
+  return entries.filter((e) => e.status === 'pending' && e.kind === 'bug');
+}
+
 export async function getIdeationEntry(projectId: string, entryId: string): Promise<IdeationEntry> {
   const entry = (await listIdeationEntries(projectId)).find((e) => e.id === entryId);
   if (!entry) throw new IdeationEntryNotFoundError(entryId);

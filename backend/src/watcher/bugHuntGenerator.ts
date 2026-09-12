@@ -7,7 +7,7 @@ import { truncateForPrompt } from '../claude/promptBudget.js';
 import { config } from '../config.js';
 import { eventBus } from '../events/bus.js';
 import { currentSha, hasCommits } from '../git/gitClient.js';
-import { listIdeationEntries } from '../projects/ideationStore.js';
+import { listOpenBugEntries } from '../projects/ideationStore.js';
 import * as paths from '../projects/paths.js';
 import { getProject, projectExists } from '../projects/projectStore.js';
 import type { BugReportsSubmission } from '../projects/schemas.js';
@@ -79,8 +79,10 @@ export interface BugHuntGenerator {
 
 async function buildKnownOpenBugsSection(projectId: string): Promise<string> {
   try {
-    const entries = await listIdeationEntries(projectId);
-    const openBugs = entries.filter((e) => e.kind === 'bug' && e.status === 'pending');
+    // `listOpenBugEntries` is the shared definition of "open bug" — the same one
+    // the Bug Fix stage's work list uses, so the do-not-resubmit list here and
+    // the queue there can never disagree.
+    const openBugs = await listOpenBugEntries(projectId);
     if (openBugs.length === 0) return '';
     const lines = openBugs
       .map((e) => {

@@ -673,7 +673,18 @@ export interface AgentTeamUtilization {
 }
 
 export interface BugfixReportArtifact {
-  frontmatter: { learningsCount?: number } & Record<string, unknown>;
+  frontmatter: {
+    learningsCount?: number;
+    /**
+     * Ideation-entry ids of the open bug reports the run claimed to have
+     * fixed. Written only when non-empty, so absent is the normal case (and
+     * the only case for any report from before loop-0030). These entries were
+     * auto-archived by `submit_learnings` on the strength of that claim — see
+     * CLAUDE.md's note on the audit trail: rendering this artifact somewhere
+     * is currently the only in-GUI way a human could see which ones.
+     */
+    addressedBugIds?: string[];
+  } & Record<string, unknown>;
   markdown: string;
 }
 

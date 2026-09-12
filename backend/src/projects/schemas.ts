@@ -448,6 +448,16 @@ export const bugfixLearningSchema = z.object({
 export const bugfixSubmissionSchema = z.object({
   fixesSummary: z.string().min(1),
   learnings: z.array(bugfixLearningSchema).default([]),
+  /**
+   * Ideation-entry ids (`idea-NNNN`) of the open bug reports this Bug Fix run
+   * actually fixed, copied verbatim from the open-bug-reports list in its
+   * prompt. `.default([])` rather than required on purpose: every
+   * pre-loop-0030 `bugfix/report.md` on disk omits the key, and so does any
+   * submission from a run that fixed no filed bug — both must keep parsing.
+   * `submit_learnings`'s handler both records these in the report and (per the
+   * loop-0030 reviewer's decision) auto-archives the named entries.
+   */
+  addressedBugIds: z.array(z.string()).default([]),
 });
 export type BugfixSubmission = z.infer<typeof bugfixSubmissionSchema>;
 

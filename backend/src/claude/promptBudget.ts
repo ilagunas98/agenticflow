@@ -19,6 +19,16 @@ export const MAX_INLINE_PLAN_CHARS = 24_000;
  *  per category), but the category count is not, so cap it anyway. */
 export const MAX_INLINE_KNOWLEDGE_CHARS = 12_000;
 
+/** The open-bug-report work list inlined into the Bug Fix stage's user prompt. */
+export const MAX_INLINE_OPEN_BUGS_CHARS = 8_000;
+
+/** Per-entry body cap inside that list — enough for the two sections a bug
+ *  report is composed of, not enough for one entry to eat the whole budget. */
+export const MAX_OPEN_BUG_BODY_CHARS = 800;
+
+/** Hard cap on how many entries are listed at all, before the char cap. */
+export const MAX_OPEN_BUG_ENTRIES = 12;
+
 /**
  * Truncates to `max` characters, leaving a marker that names what was cut and
  * how much. Returns the input untouched when it already fits.

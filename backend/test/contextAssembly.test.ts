@@ -7,10 +7,20 @@ import {
   assembleImplementationContext,
   assemblePlanningContext,
 } from '../src/claude/contextAssembly.js';
-import { MAX_INLINE_DIFF_CHARS } from '../src/claude/promptBudget.js';
+import {
+  MAX_INLINE_DIFF_CHARS,
+  MAX_INLINE_OPEN_BUGS_CHARS,
+  MAX_OPEN_BUG_BODY_CHARS,
+  MAX_OPEN_BUG_ENTRIES,
+} from '../src/claude/promptBudget.js';
+import {
+  createIdeationEntry,
+  listOpenBugEntries,
+  updateIdeationEntry,
+} from '../src/projects/ideationStore.js';
 import * as paths from '../src/projects/paths.js';
 import { createProject, getProject } from '../src/projects/projectStore.js';
-import type { Project } from '../src/projects/schemas.js';
+import type { IdeationEntry, Project } from '../src/projects/schemas.js';
 import { writeFrontmatterDoc } from '../src/utils/markdown.js';
 
 // Covers claude/contextAssembly.ts — the file that decides what every Claude
@@ -410,6 +420,325 @@ describe('context assembly: claude/contextAssembly.ts', () => {
         assemblePlanningContext(otherProject, BUG_LOOP),
       ]);
       expect(staticPrefix(a.systemPrompt)).toBe(staticPrefix(b.systemPrompt));
+    });
+  });
+
+  /**
+   * loop-0030: the Bug Fix stage now carries this project's *open bug reports*
+   * — `status: 'pending'`, `kind: 'bug'` ideation entries, read through
+   * ideationStore.ts's `listOpenBugEntries` and rendered by
+   * promptSections.ts's `openBugReportsSection` — as its work queue.
+   *
+   * Three properties are contract rather than cosmetic, and each is pinned
+   * below by a specific id or marker string rather than by a count or a length,
+   * so a dropped filter clause, a lost cap or a moved section reddens:
+   *
+   *   - the section lands in the **user** prompt only. It is per-project,
+   *     per-moment state; in front of the cache boundary it would poison the
+   *     server-wide shared static prefix for every project on this server.
+   *   - the filter is exactly pending-and-bug. A consumed entry is already
+   *     being worked, an archived one has been dismissed by a human, and a
+   *     feature request is not a bug — none of the three belongs in a Bug Fix
+   *     work queue.
+   *   - both caps mark their elision, and the count cap says so in the heading
+   *     line: an unmarked elision would make the queue look complete to the
+   *     one stage deciding what is left to do.
+   *
+   * Every case gets its own project, because the ideation inbox is
+   * project-scoped state and these cases differ only in what is in it.
+   */
+  describe('open bug reports as the Bug Fix work queue', () => {
+    const BUGS_HEADING = "## Open bug reports in this project's inbox";
+    const CLOSING = 'Review the implementation and fix any bugs you find in it.';
+    const DIFF_HEADING = '## Implementation diff for this loop';
+    /** Sentinel at the very end of the oversized body, to prove it was cut. */
+    const LONG_BODY_TAIL = 'Zircon tail sentinel for the oversized bug body.';
+
+    const MIXED_ID = 'test-context-assembly-bugs';
+    const EMPTY_ID = 'test-context-assembly-nobugs';
+    const CAP_ID = 'test-context-assembly-bugcap';
+    const LONG_BODY_ID = 'test-context-assembly-buglong';
+    const LONG_LIST_ID = 'test-context-assembly-buglist';
+    const READ_FAIL_ID = 'test-context-assembly-bugfail';
+    const BUG_PROJECT_IDS = [MIXED_ID, EMPTY_ID, CAP_ID, LONG_BODY_ID, LONG_LIST_ID, READ_FAIL_ID];
+
+    let mixedProject: Project;
+    let emptyProject: Project;
+    let capProject: Project;
+    let longBodyProject: Project;
+    let longListProject: Project;
+    let readFailProject: Project;
+
+    let openBugHunt: IdeationEntry;
+    let openBugHuman: IdeationEntry;
+    let consumedBug: IdeationEntry;
+    let archivedBug: IdeationEntry;
+    let pendingFeature: IdeationEntry;
+    let capEntries: IdeationEntry[] = [];
+    let longBodyEntry: IdeationEntry;
+    let longListEntries: IdeationEntry[] = [];
+
+    /**
+     * `createProject` slugifies the name into the id, and these ids are already
+     * slugs, so passing the id as the name keeps the two from drifting. Each
+     * project also gets a small implementation diff, so every assertion below
+     * is made against a prompt that has its *other* sections too.
+     */
+    async function freshBugProject(id: string): Promise<Project> {
+      await fs.rm(paths.projectDir(id), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      await createProject({ name: id, description: `Fixture for ${id}.`, techStack: 'TypeScript' });
+      await writeLoopFile(id, 'implementation/changes.diff', 'diff --git a/q b/q\n+one line\n');
+      return getProject(id);
+    }
+
+    beforeAll(async () => {
+      // A tuple rather than BUG_PROJECT_IDS.map, so each element is typed
+      // Project rather than Project | undefined.
+      [mixedProject, emptyProject, capProject, longBodyProject, longListProject, readFailProject] =
+        await Promise.all([
+          freshBugProject(MIXED_ID),
+          freshBugProject(EMPTY_ID),
+          freshBugProject(CAP_ID),
+          freshBugProject(LONG_BODY_ID),
+          freshBugProject(LONG_LIST_ID),
+          freshBugProject(READ_FAIL_ID),
+        ]);
+
+      // The mixed inbox: two entries that must appear, three that must not.
+      openBugHunt = await createIdeationEntry(MIXED_ID, {
+        title: 'Export dialog crashes on an empty selection',
+        body: "## What's the bug?\n\nIt throws.\n\n## What triggered it?\n\nExporting nothing.",
+        kind: 'bug',
+        source: 'bug_hunt',
+      });
+      openBugHuman = await createIdeationEntry(MIXED_ID, {
+        title: 'Settings page loses focus after a save',
+        body: 'Focus jumps to the top of the page.',
+        kind: 'bug',
+        source: 'human',
+      });
+      consumedBug = await createIdeationEntry(MIXED_ID, {
+        title: 'Zircon consumed bug report',
+        body: 'Already being worked in a loop.',
+        kind: 'bug',
+      });
+      await updateIdeationEntry(MIXED_ID, consumedBug.id, { status: 'consumed', loopId: LOOP });
+      archivedBug = await createIdeationEntry(MIXED_ID, {
+        title: 'Zircon archived bug report',
+        body: 'A human dismissed this one.',
+        kind: 'bug',
+      });
+      await updateIdeationEntry(MIXED_ID, archivedBug.id, { status: 'archived' });
+      pendingFeature = await createIdeationEntry(MIXED_ID, {
+        title: 'Zircon pending feature request',
+        body: 'Not a bug at all.',
+        kind: 'feature',
+      });
+
+      // One more than the count cap can show, created oldest-first.
+      capEntries = [];
+      for (let n = 1; n <= MAX_OPEN_BUG_ENTRIES + 3; n += 1) {
+        capEntries.push(
+          await createIdeationEntry(CAP_ID, {
+            title: `Queued bug number ${n}`,
+            body: `Short body for queued bug ${n}.`,
+            kind: 'bug',
+            source: 'bug_hunt',
+          }),
+        );
+      }
+
+      longBodyEntry = await createIdeationEntry(LONG_BODY_ID, {
+        title: 'One enormous bug report',
+        // A unique tail sentinel, because the filler text repeats: asserting on
+        // the last N characters of a repetitive body would find them again in
+        // the part that survived the cap.
+        body: `${'The export dialog crashes whenever the selection is empty. '.repeat(120)}${LONG_BODY_TAIL}`,
+        kind: 'bug',
+        source: 'bug_hunt',
+      });
+
+      longListEntries = [];
+      for (let n = 1; n <= MAX_OPEN_BUG_ENTRIES; n += 1) {
+        longListEntries.push(
+          await createIdeationEntry(LONG_LIST_ID, {
+            title: `Verbose bug number ${n}`,
+            body: `Bug ${n} has a very long description. `.repeat(40),
+            kind: 'bug',
+            source: 'bug_hunt',
+          }),
+        );
+      }
+
+      // The read-failure fixture. Replacing the ideation *directory* with a
+      // regular file is the least brittle way to make the read throw rather
+      // than degrade: `listIdeationEntries` returns [] for a *missing* dir (so
+      // deleting it proves nothing), and a chmod-based version is a no-op when
+      // the suite happens to run as root. ENOTDIR out of readdir is
+      // deterministic either way, and needs no module-graph surgery, so the
+      // statically imported assembleBugfixContext above is the one under test.
+      await fs.rm(paths.ideationDir(READ_FAIL_ID), { recursive: true, force: true });
+      await fs.writeFile(paths.ideationDir(READ_FAIL_ID), 'not a directory', 'utf8');
+    });
+
+    afterAll(async () => {
+      for (const id of BUG_PROJECT_IDS) {
+        await fs.rm(paths.projectDir(id), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+    });
+
+    it("puts pending bug entries, with their ids, in Bug Fix's user prompt", async () => {
+      const { userPrompt } = await assembleBugfixContext(mixedProject, LOOP);
+
+      expect(userPrompt).toContain(BUGS_HEADING);
+      expect(userPrompt).toContain('2 open bug reports (most recent first).');
+      // The id is what `addressedBugIds` on the submission refers back to, so
+      // it has to be rendered verbatim, not just implied by the title.
+      expect(userPrompt).toContain(openBugHunt.id);
+      expect(userPrompt).toContain(openBugHuman.id);
+      expect(userPrompt).toContain(openBugHunt.title);
+      expect(userPrompt).toContain(openBugHuman.title);
+      // The whole entry heading, provenance included — a Bug Fix run weighing
+      // which report to start with needs to know where it came from and when.
+      expect(userPrompt).toContain(
+        `### ${openBugHunt.id} — ${openBugHunt.title}   _(source: bug_hunt, filed ${openBugHunt.createdAt.slice(0, 10)})_`,
+      );
+      expect(userPrompt).toContain(
+        `### ${openBugHuman.id} — ${openBugHuman.title}   _(source: human, filed ${openBugHuman.createdAt.slice(0, 10)})_`,
+      );
+      // Placement inside the user prompt: after the loop's artifacts, and
+      // before the closing instruction that refers to it as "listed above".
+      expect(userPrompt.indexOf(BUGS_HEADING)).toBeGreaterThan(userPrompt.indexOf(DIFF_HEADING));
+      expect(userPrompt.indexOf(BUGS_HEADING)).toBeLessThan(userPrompt.indexOf(CLOSING));
+    });
+
+    it('keeps every one of those titles out of the system prompt, including its cacheable half', async () => {
+      const { systemPrompt } = await assembleBugfixContext(mixedProject, LOOP);
+      const joined = systemPrompt.join('');
+
+      // This is the load-bearing placement case. The open-bug list is volatile
+      // per-project state; anywhere in the system prompt it would stop the
+      // shared static prefix matching for every project on this server, and a
+      // later move upstream would not error — it would just silently cost.
+      expect(joined).not.toContain(BUGS_HEADING);
+      expect(joined).not.toContain(openBugHunt.title);
+      expect(joined).not.toContain(openBugHuman.title);
+      expect(staticPrefix(systemPrompt)).not.toContain(openBugHunt.title);
+      expect(dynamicTail(systemPrompt)).not.toContain(openBugHunt.title);
+    });
+
+    it('excludes a consumed bug entry — it is already being worked', async () => {
+      const { userPrompt } = await assembleBugfixContext(mixedProject, LOOP);
+      expect(userPrompt).not.toContain(consumedBug.title);
+      expect(userPrompt).not.toContain(consumedBug.id);
+    });
+
+    it('excludes an archived bug entry — a human has dismissed it', async () => {
+      const { userPrompt } = await assembleBugfixContext(mixedProject, LOOP);
+      expect(userPrompt).not.toContain(archivedBug.title);
+      expect(userPrompt).not.toContain(archivedBug.id);
+    });
+
+    it("excludes a pending kind:'feature' entry — the queue is bugs only", async () => {
+      const { userPrompt } = await assembleBugfixContext(mixedProject, LOOP);
+      expect(userPrompt).not.toContain(pendingFeature.title);
+      expect(userPrompt).not.toContain(pendingFeature.id);
+    });
+
+    it('omits the section entirely when there are no pending bug entries', async () => {
+      const { userPrompt } = await assembleBugfixContext(emptyProject, LOOP);
+      // Not an empty section joined in: the builder returns undefined, so no
+      // heading and no count line exist at all.
+      expect(userPrompt).not.toContain(BUGS_HEADING);
+      expect(userPrompt).not.toContain('(most recent first)');
+      // ...and the closing instruction still reads correctly without it.
+      expect(userPrompt).toContain(CLOSING);
+    });
+
+    it('caps the list by count, says how many it is hiding, and shows the newest first', async () => {
+      expect(capEntries).toHaveLength(MAX_OPEN_BUG_ENTRIES + 3);
+      const { userPrompt } = await assembleBugfixContext(capProject, LOOP);
+
+      expect(userPrompt).toContain(
+        `Showing ${MAX_OPEN_BUG_ENTRIES} of ${MAX_OPEN_BUG_ENTRIES + 3} open bug reports (most recent first).`,
+      );
+
+      const newest = capEntries[capEntries.length - 1]!;
+      const oldestShown = capEntries[capEntries.length - MAX_OPEN_BUG_ENTRIES]!;
+      expect(userPrompt).toContain(newest.id);
+      // The boundary entry — the MAX_OPEN_BUG_ENTRIES-th newest — is in.
+      expect(userPrompt).toContain(oldestShown.id);
+      // The three oldest are the ones dropped, which is what "most recent
+      // first" buys: a queue truncated from the wrong end would hide the
+      // reports most likely to concern this loop's own change.
+      for (const dropped of capEntries.slice(0, 3)) {
+        expect(userPrompt).not.toContain(dropped.id);
+      }
+      expect(userPrompt.indexOf(newest.id)).toBeLessThan(userPrompt.indexOf(oldestShown.id));
+      // Only the count cap acted here; these bodies are tiny.
+      expect(userPrompt).not.toContain('open bug reports truncated');
+    });
+
+    it('caps one oversized body and marks the elision, so the stage knows it is partial', async () => {
+      expect(longBodyEntry.body.length).toBeGreaterThan(MAX_OPEN_BUG_BODY_CHARS);
+      const { userPrompt } = await assembleBugfixContext(longBodyProject, LOOP);
+
+      expect(userPrompt).toContain('bug report body truncated');
+      expect(userPrompt).toContain('characters omitted');
+      expect(userPrompt).toContain('1 open bug report (most recent first).');
+      // The tail really is gone, and the whole prompt is smaller than the one
+      // body it inlines.
+      expect(userPrompt).not.toContain(LONG_BODY_TAIL);
+      expect(userPrompt.length).toBeLessThan(longBodyEntry.body.length);
+    });
+
+    it('caps the whole list by dropping whole entries, never slicing one mid-heading', async () => {
+      const rawChars = longListEntries.reduce((n, e) => n + e.body.length, 0);
+      expect(rawChars).toBeGreaterThan(MAX_INLINE_OPEN_BUGS_CHARS + 3_000);
+
+      const { userPrompt } = await assembleBugfixContext(longListProject, LOOP);
+
+      // The char cap really bit: fewer than the count cap survived.
+      const shownIds = longListEntries.filter((e) => userPrompt.includes(e.id)).map((e) => e.id);
+      expect(shownIds.length).toBeGreaterThan(0);
+      expect(shownIds.length).toBeLessThan(longListEntries.length);
+
+      // ...and it elided by dropping entries whole, so there is no sliced
+      // list marker and every id that IS present carries its complete heading
+      // and the start of its body. A mid-entry cut could otherwise emit a
+      // half-written `### idea-00…`, which is copyable into `addressedBugIds`,
+      // or an entry heading whose body had vanished.
+      expect(userPrompt).not.toContain('open bug reports truncated');
+      for (const e of longListEntries.filter((x) => shownIds.includes(x.id))) {
+        expect(userPrompt).toContain(
+          `### ${e.id} — ${e.title}   _(source: ${e.source}, filed ${e.createdAt.slice(0, 10)})_`,
+        );
+        expect(userPrompt).toContain(`Bug ${e.title.split(' ').pop()} has a very long description.`);
+      }
+
+      // The heading line must name the elision this cap caused too — a count
+      // line claiming all 12 over a body holding 8 is exactly the "partial
+      // queue reads as the whole one" failure the section exists to avoid.
+      expect(userPrompt).toContain(
+        `Showing ${shownIds.length} of ${longListEntries.length} open bug reports (most recent first).`,
+      );
+      // The ones dropped are the oldest, same as under the count cap.
+      for (const dropped of longListEntries.slice(0, longListEntries.length - shownIds.length)) {
+        expect(shownIds).not.toContain(dropped.id);
+      }
+      expect(userPrompt.length).toBeLessThan(MAX_INLINE_OPEN_BUGS_CHARS + 3_000);
+    });
+
+    it('still assembles the prompt, diff included, when the open-bug read throws', async () => {
+      // Non-vacuous: the read really does reject for this project, rather than
+      // quietly returning [].
+      await expect(listOpenBugEntries(READ_FAIL_ID)).rejects.toThrow();
+
+      const { userPrompt } = await assembleBugfixContext(readFailProject, LOOP);
+      expect(userPrompt).toContain(DIFF_HEADING);
+      expect(userPrompt).toContain('+one line');
+      expect(userPrompt).toContain(CLOSING);
+      expect(userPrompt).not.toContain(BUGS_HEADING);
     });
   });
 });
